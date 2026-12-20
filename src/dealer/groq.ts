@@ -13,19 +13,22 @@ export interface GroqOptions {
 export function groqChat(o: GroqOptions): ChatFn {
   const url = `${o.baseUrl ?? 'https://api.groq.com/openai/v1'}/chat/completions`;
   return async (messages, opts = {}) => {
+    const model = o.model ?? 'openai/gpt-oss-20b';
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` },
       signal: AbortSignal.timeout(o.timeoutMs ?? 3000),
       body: JSON.stringify({
-        model: o.model ?? 'llama-3.3-70b-versatile',
+        model,
         messages,
         temperature: 0.8,
-        max_tokens: opts.maxTokens ?? 80,
+        // gpt-oss models spend completion tokens on reasoning first; keep that small and leave room for the answer.
+        max_tokens: (opts.maxTokens ?? 80) + (model.includes('gpt-oss') ? 150 : 0),
+        ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
         ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
       }),
     });
-    if (!res.ok) throw new Error(`Groq ${res.status}`);
+    if (!res.ok) throw new Error(`Groq ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const text = data.choices?.[0]?.message?.content;
     if (!text) throw new Error('Groq returned no content');

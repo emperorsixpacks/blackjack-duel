@@ -9,7 +9,7 @@ const reply = await chat([
   { role: 'user', content: 'Player busts with 24. React.' },
 ]);
 console.log('dealer line:', JSON.stringify(reply));
-const view = { phase: 'playing', legalActions: ['hit', 'stand'], minBet: 10, maxBet: 100 } as never;
+const view = { phase: 'playing', you: 'p0', players: [{ id: 'p0', name: 'Ann', connected: true, bankroll: 500, hasBet: true }], legalActions: ['hit', 'stand'], minBet: 10, maxBet: 100 } as never;
 for (const t of ['hit me', 'bet fifty', "I'll take another card please", 'what is the weather']) {
   console.log(JSON.stringify(t), '→', JSON.stringify(await interpret(t, view, chat)));
 }

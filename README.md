@@ -67,7 +67,7 @@ The deck for each round comes from `newDeck()` on the table options, the seam fo
 
 ```
 export GROQ_API_KEY=...        # optional; without it the dealer uses canned lines
-export GROQ_MODEL=llama-3.3-70b-versatile   # optional
+export GROQ_MODEL=openai/gpt-oss-20b   # optional (default; llama-3.3-70b-versatile is no longer served)
 npm run serve
 npm run client -- create Ann      # terminal 2
 npm run client -- join ABCD Bob   # terminal 3 (type: bet 20 / h / s / d / p, or free text)
