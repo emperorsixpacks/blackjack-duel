@@ -2,3 +2,4 @@ node_modules
 dist
 chain/target
 dist-web
+.vercel
