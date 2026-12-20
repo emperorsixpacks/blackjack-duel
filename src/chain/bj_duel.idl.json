@@ -1,0 +1,809 @@
+{
+  "address": "5Q8gcqDsMrWMmS3KqBpL4nu7Fi8EcwFakknhneEkSh8Z",
+  "metadata": {
+    "name": "bj_duel",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Blackjack Duel: on-chain game state for MagicBlock Ephemeral Rollups"
+  },
+  "instructions": [
+    {
+      "name": "create_game",
+      "docs": [
+        "Base layer. Seats the creator as player 0 and escrows their buy-in (`bankroll * lamports_per_chip`)",
+        "in the game's vault. The dealer then calls `fund_house`, and the opponent calls `join_game`."
+      ],
+      "discriminator": [
+        124,
+        69,
+        75,
+        66,
+        184,
+        220,
+        72,
+        206
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "game_id",
+          "type": "u64"
+        },
+        {
+          "name": "dealer",
+          "type": "pubkey"
+        },
+        {
+          "name": "bankroll",
+          "type": "u64"
+        },
+        {
+          "name": "min_bet",
+          "type": "u64"
+        },
+        {
+          "name": "max_bet",
+          "type": "u64"
+        },
+        {
+          "name": "max_rounds",
+          "type": "u16"
+        },
+        {
+          "name": "lamports_per_chip",
+          "type": "u64"
+        },
+        {
+          "name": "house_stake",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "fund_house",
+      "docs": [
+        "Base layer. The dealer escrows the house stake. Required before anyone can join."
+      ],
+      "discriminator": [
+        175,
+        231,
+        49,
+        44,
+        144,
+        102,
+        41,
+        69
+      ],
+      "accounts": [
+        {
+          "name": "dealer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancel_game",
+      "docs": [
+        "Base layer, before anyone has joined: returns every deposit and closes the game."
+      ],
+      "discriminator": [
+        121,
+        194,
+        154,
+        118,
+        103,
+        235,
+        149,
+        52
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "player0",
+          "writable": true
+        },
+        {
+          "name": "dealer",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "settle",
+      "docs": [
+        "Base layer, after `end_game` returned the account: pays every party according to the final bankrolls.",
+        "Permissionless; recipients are fixed by the game account."
+      ],
+      "discriminator": [
+        175,
+        42,
+        185,
+        87,
+        144,
+        131,
+        102,
+        212
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "player0",
+          "writable": true
+        },
+        {
+          "name": "player1",
+          "writable": true
+        },
+        {
+          "name": "dealer",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "abort_stalled",
+      "docs": [
+        "Rollup. Anyone may end a game whose clock ran out on a move the engine cannot make for the stalled",
+        "party (a missing bet, or the dealer not committing/revealing). The unfinished round is discarded."
+      ],
+      "discriminator": [
+        1,
+        55,
+        222,
+        224,
+        150,
+        214,
+        97,
+        0
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "join_game",
+      "docs": [
+        "Base layer. Seats the opponent (escrowing their buy-in) and opens betting."
+      ],
+      "discriminator": [
+        107,
+        112,
+        18,
+        38,
+        56,
+        173,
+        60,
+        128
+      ],
+      "accounts": [
+        {
+          "name": "opponent",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "delegate_game",
+      "docs": [
+        "Base layer. Hands the game account to the rollup. Anyone may pay for it once both players are seated."
+      ],
+      "discriminator": [
+        116,
+        183,
+        70,
+        107,
+        112,
+        223,
+        122,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "signer": true
+        },
+        {
+          "name": "buffer_pda",
+          "writable": true
+        },
+        {
+          "name": "delegation_record_pda",
+          "writable": true
+        },
+        {
+          "name": "delegation_metadata_pda",
+          "writable": true
+        },
+        {
+          "name": "pda",
+          "writable": true
+        },
+        {
+          "name": "owner_program"
+        },
+        {
+          "name": "delegation_program"
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "game_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "place_bet",
+      "discriminator": [
+        222,
+        62,
+        67,
+        220,
+        63,
+        166,
+        126,
+        33
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "commit_deck",
+      "docs": [
+        "Dealer publishes the Merkle root of this round's 52 per-card commitments (52 hashes would not fit in a",
+        "transaction; a root plus a 6-hash proof per reveal does)."
+      ],
+      "discriminator": [
+        32,
+        22,
+        44,
+        117,
+        44,
+        144,
+        253,
+        223
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "reveal_card",
+      "docs": [
+        "Dealer reveals the next card with its salt and Merkle proof; checked against the committed root."
+      ],
+      "discriminator": [
+        152,
+        230,
+        28,
+        32,
+        204,
+        156,
+        215,
+        35
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "card",
+          "type": "u8"
+        },
+        {
+          "name": "salt",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "proof",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "act",
+      "docs": [
+        "`action`: 0 hit, 1 stand, 2 double, 3 split."
+      ],
+      "discriminator": [
+        114,
+        158,
+        229,
+        112,
+        242,
+        50,
+        227,
+        5
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "action",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "timeout_stand",
+      "docs": [
+        "Dealer stands for a player whose turn timer expired."
+      ],
+      "discriminator": [
+        191,
+        1,
+        198,
+        42,
+        65,
+        218,
+        25,
+        97
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "end_game",
+      "docs": [
+        "Rollup. Once the game is finished, commits the final state to Solana and returns the account."
+      ],
+      "discriminator": [
+        224,
+        135,
+        245,
+        99,
+        67,
+        175,
+        121,
+        252
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "magic_program"
+        },
+        {
+          "name": "magic_context",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "process_undelegation",
+      "discriminator": [
+        196,
+        28,
+        41,
+        206,
+        48,
+        37,
+        51,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "base_account",
+          "writable": true
+        },
+        {
+          "name": "buffer"
+        },
+        {
+          "name": "payer",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "account_seeds",
+          "type": {
+            "vec": "bytes"
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "bj_duel::game::Game",
+      "discriminator": [
+        27,
+        90,
+        166,
+        125,
+        74,
+        100,
+        121,
+        18
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "bj_duel::game::Game",
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "players",
+            "type": {
+              "array": [
+                "pubkey",
+                2
+              ]
+            }
+          },
+          {
+            "name": "dealer",
+            "type": "pubkey"
+          },
+          {
+            "name": "deck_root",
+            "docs": [
+              "Merkle root over the round's 52 per-card commitments (64 leaves, zero-padded)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "round_raw",
+            "type": {
+              "array": [
+                "u64",
+                47
+              ]
+            }
+          },
+          {
+            "name": "bankrolls",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "bets",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "min_bet",
+            "type": "u64"
+          },
+          {
+            "name": "max_bet",
+            "type": "u64"
+          },
+          {
+            "name": "turn_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "game_id",
+            "type": "u64"
+          },
+          {
+            "name": "rounds_played",
+            "type": "u16"
+          },
+          {
+            "name": "max_rounds",
+            "type": "u16"
+          },
+          {
+            "name": "next_card",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "bet_placed",
+            "type": {
+              "array": [
+                "u8",
+                2
+              ]
+            }
+          },
+          {
+            "name": "house_funded",
+            "type": "u8"
+          },
+          {
+            "name": "_pad0",
+            "type": {
+              "array": [
+                "u8",
+                7
+              ]
+            }
+          },
+          {
+            "name": "lamports_per_chip",
+            "docs": [
+              "Lamports per in-game chip (escrow rate)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "house_stake",
+            "docs": [
+              "Lamports the dealer put up to cover player winnings."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "_pad",
+            "type": {
+              "array": [
+                "u8",
+                7
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "WrongStatus",
+      "msg": "Wrong game status for this action"
+    },
+    {
+      "code": 6001,
+      "name": "NotAPlayer",
+      "msg": "Signer is not a player in this game"
+    },
+    {
+      "code": 6002,
+      "name": "BetOutOfRange",
+      "msg": "Bet is outside the allowed range"
+    },
+    {
+      "code": 6003,
+      "name": "AlreadyBet",
+      "msg": "Bet already placed this round"
+    },
+    {
+      "code": 6004,
+      "name": "BadCardProof",
+      "msg": "Card does not match the dealer's commitment"
+    },
+    {
+      "code": 6005,
+      "name": "NoCardNeeded",
+      "msg": "The round is not waiting for a card"
+    },
+    {
+      "code": 6006,
+      "name": "NotYetTimedOut",
+      "msg": "Turn timer has not expired"
+    },
+    {
+      "code": 6007,
+      "name": "IllegalMove",
+      "msg": "Illegal move"
+    },
+    {
+      "code": 6008,
+      "name": "NotYourTurn",
+      "msg": "Not your turn"
+    },
+    {
+      "code": 6009,
+      "name": "NotDealer",
+      "msg": "Only the dealer authority may do this"
+    },
+    {
+      "code": 6010,
+      "name": "BadSettings",
+      "msg": "Invalid game settings"
+    },
+    {
+      "code": 6011,
+      "name": "HouseNotFunded",
+      "msg": "The dealer has not funded the house stake yet"
+    },
+    {
+      "code": 6012,
+      "name": "HouseStakeTooSmall",
+      "msg": "House stake is too small to cover player winnings"
+    },
+    {
+      "code": 6013,
+      "name": "Overflow",
+      "msg": "Amount overflows"
+    },
+    {
+      "code": 6014,
+      "name": "WrongAccount",
+      "msg": "Account does not match the game"
+    }
+  ]
+}

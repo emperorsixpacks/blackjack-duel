@@ -1,0 +1,28 @@
+[package]
+name = "bj-vrf"
+version = "0.1.0"
+description = "Binds MagicBlock VRF randomness to a Blackjack Duel match commitment"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bj_vrf"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = "1.2"
+# Pinned: docs say 0.20 needs a newer anchor-lang and breaks the #[vrf] macro; public ERs run validator 1.1.1.
+ephemeral-rollups-sdk = { version = "=0.18.2", features = ["anchor", "vrf"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

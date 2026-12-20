@@ -1,0 +1,31 @@
+[package]
+name = "bj-duel"
+version = "0.1.0"
+description = "Blackjack Duel: on-chain game state for MagicBlock Ephemeral Rollups"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bj_duel"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = { version = "1.2", features = ["init-if-needed"] }
+ephemeral-rollups-sdk = { version = "=0.18.2", features = ["anchor"] }
+bj-engine = { path = "../../crates/bj-engine" }
+solana-sha256-hasher = "3.1"
+# arrays longer than 32 elements need this feature for Pod
+bytemuck = { version = "1", features = ["min_const_generics", "derive"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

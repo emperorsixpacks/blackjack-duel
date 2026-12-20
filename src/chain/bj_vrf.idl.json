@@ -1,0 +1,168 @@
+{
+  "address": "HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3",
+  "metadata": {
+    "name": "bj_vrf",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Binds MagicBlock VRF randomness to a Blackjack Duel match commitment"
+  },
+  "instructions": [
+    {
+      "name": "request_randomness",
+      "docs": [
+        "Reserve the result account for `commitment` and ask the oracle for randomness."
+      ],
+      "discriminator": [
+        213,
+        5,
+        173,
+        166,
+        37,
+        236,
+        31,
+        18
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "match_randomness",
+          "writable": true
+        },
+        {
+          "name": "oracle_queue",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        },
+        {
+          "name": "program_identity"
+        },
+        {
+          "name": "vrf_program"
+        },
+        {
+          "name": "slot_hashes"
+        }
+      ],
+      "args": [
+        {
+          "name": "commitment",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "callback_randomness",
+      "docs": [
+        "Called by the VRF program (scoped identity enforced by `#[vrf_callback]`). Writes once."
+      ],
+      "discriminator": [
+        38,
+        174,
+        207,
+        182,
+        57,
+        53,
+        157,
+        54
+      ],
+      "accounts": [
+        {
+          "name": "vrf_program_identity",
+          "docs": [
+            "Scoped VRF identity PDA, bound to this program. Its presence as a signer proves",
+            "the callback was issued by the VRF program for this program."
+          ],
+          "signer": true
+        },
+        {
+          "name": "match_randomness",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "randomness",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "bj_vrf::MatchRandomness",
+      "discriminator": [
+        155,
+        6,
+        79,
+        179,
+        188,
+        114,
+        24,
+        237
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "bj_vrf::MatchRandomness",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "commitment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "requester",
+            "type": "pubkey"
+          },
+          {
+            "name": "randomness",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "fulfilled",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "AlreadyFulfilled",
+      "msg": "Randomness for this match was already delivered"
+    }
+  ]
+}

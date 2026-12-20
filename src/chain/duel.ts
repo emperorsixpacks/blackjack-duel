@@ -1,0 +1,215 @@
+import { PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
+import {
+  DELEGATION_PROGRAM_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID, delegateBufferPdaFromDelegatedAccountAndOwnerProgram,
+  delegationMetadataPdaFromDelegatedAccount, delegationRecordPdaFromDelegatedAccount,
+} from '@magicblock-labs/ephemeral-rollups-sdk';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { RANKS, SUITS, type Card } from '../cards.js';
+import idl from './bj_duel.idl.json' with { type: 'json' };
+
+export const DUEL_PROGRAM_ID = new PublicKey(idl.address);
+export const GAME_SEED = Buffer.from('game');
+
+// ---- addresses ----
+
+const u64 = (n: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(n); return b; };
+export const gamePda = (gameId: bigint, programId = DUEL_PROGRAM_ID) =>
+  PublicKey.findProgramAddressSync([GAME_SEED, u64(gameId)], programId)[0];
+
+// ---- merkle commitments ----
+
+const TREE_DEPTH = 6; // 64 leaves >= 52 cards. Must equal TREE_DEPTH in game.rs.
+const node = (l: Uint8Array, r: Uint8Array) => sha256(concatBytes(utf8ToBytes('bjduel/node/v1'), l, r));
+const leafLevel = (leaves: Uint8Array[]) =>
+  Array.from({ length: 1 << TREE_DEPTH }, (_, i) => leaves[i] ?? new Uint8Array(32));
+const up = (level: Uint8Array[]) => Array.from({ length: level.length / 2 }, (_, i) => node(level[2 * i]!, level[2 * i + 1]!));
+
+export function merkleRoot(leaves: Uint8Array[]): Uint8Array {
+  let level = leafLevel(leaves);
+  while (level.length > 1) level = up(level);
+  return level[0]!;
+}
+
+/** Sibling hashes from leaf `index` to the root (TREE_DEPTH of them). */
+export function merkleProof(leaves: Uint8Array[], index: number): Uint8Array[] {
+  let level = leafLevel(leaves);
+  const proof: Uint8Array[] = [];
+  for (let idx = index; level.length > 1; idx >>= 1) {
+    proof.push(level[idx ^ 1]!);
+    level = up(level);
+  }
+  return proof;
+}
+
+// ---- cards ----
+
+/** Same ids as the Rust engine and `createDeck()`: suit * 13 + rank. */
+export const cardId = (c: Card) => SUITS.indexOf(c.suit) * 13 + RANKS.indexOf(c.rank);
+
+/** Must equal `card_commitment` in programs/bj-duel/src/game.rs (shared test vector). */
+export function cardCommitment(gameId: bigint, round: number, index: number, card: number, salt: Uint8Array): Uint8Array {
+  const r = Buffer.alloc(2); r.writeUInt16LE(round);
+  return sha256(concatBytes(utf8ToBytes('bjduel/card/v1'), u64(gameId), r, new Uint8Array([index]), new Uint8Array([card]), salt));
+}
+
+// ---- instructions ----
+
+const ixDef = (name: string) => idl.instructions.find((i) => i.name === name)!;
+const disc = (name: string) => Buffer.from(ixDef(name).discriminator);
+
+type Meta = { pubkey: PublicKey; writable?: boolean; signer?: boolean };
+function build(name: string, data: Buffer, accounts: Record<string, PublicKey>, programId = DUEL_PROGRAM_ID): TransactionInstruction {
+  return new TransactionInstruction({
+    programId,
+    // order and flags come from the IDL so they cannot drift from the program
+    keys: ixDef(name).accounts.map((a: { name: string; writable?: boolean; signer?: boolean }) => ({
+      pubkey: accounts[a.name] ?? (() => { throw new Error(`missing account ${a.name} for ${name}`); })(),
+      isWritable: !!a.writable,
+      isSigner: !!a.signer,
+    })),
+    data: Buffer.concat([disc(name), data]),
+  });
+}
+
+export const vaultPda = (gameId: bigint, programId = DUEL_PROGRAM_ID) =>
+  PublicKey.findProgramAddressSync([Buffer.from('vault'), u64(gameId)], programId)[0];
+
+/** Creator escrows `bankroll * lamportsPerChip`. `houseStake` (lamports) must be >= twice that; the dealer funds it next. */
+export const createGameIx = (o: {
+  creator: PublicKey; gameId: bigint; dealer: PublicKey; bankroll: bigint; minBet: bigint; maxBet: bigint; maxRounds: number;
+  lamportsPerChip: bigint; houseStake: bigint;
+}) => {
+  const rounds = Buffer.alloc(2); rounds.writeUInt16LE(o.maxRounds);
+  return build('create_game',
+    Buffer.concat([u64(o.gameId), o.dealer.toBuffer(), u64(o.bankroll), u64(o.minBet), u64(o.maxBet), rounds, u64(o.lamportsPerChip), u64(o.houseStake)]),
+    { creator: o.creator, game: gamePda(o.gameId), vault: vaultPda(o.gameId), system_program: SystemProgram.programId });
+};
+
+export const fundHouseIx = (dealer: PublicKey, gameId: bigint) =>
+  build('fund_house', Buffer.alloc(0), { dealer, game: gamePda(gameId), vault: vaultPda(gameId), system_program: SystemProgram.programId });
+
+export const joinGameIx = (opponent: PublicKey, gameId: bigint) =>
+  build('join_game', Buffer.alloc(0), { opponent, game: gamePda(gameId), vault: vaultPda(gameId), system_program: SystemProgram.programId });
+
+/** Base layer, after `end_game` returned the account. Permissionless: payees are read from the game account. */
+export const settleIx = (caller: PublicKey, gameId: bigint, g: { players: PublicKey[]; dealer: PublicKey }) =>
+  build('settle', Buffer.alloc(0), {
+    caller, game: gamePda(gameId), vault: vaultPda(gameId),
+    player0: g.players[0]!, player1: g.players[1]!, dealer: g.dealer, system_program: SystemProgram.programId,
+  });
+
+/** Before anyone has joined: refunds the creator and the dealer. The opponent slot is still the default key. */
+export const cancelGameIx = (caller: PublicKey, gameId: bigint, g: { players: PublicKey[]; dealer: PublicKey }) =>
+  build('cancel_game', Buffer.alloc(0), {
+    caller, game: gamePda(gameId), vault: vaultPda(gameId),
+    player0: g.players[0]!, dealer: g.dealer, system_program: SystemProgram.programId,
+  });
+
+/** Rollup: anyone may end a game whose clock ran out on a bet or a dealer move. */
+export const abortStalledIx = (signer: PublicKey, gameId: bigint) =>
+  build('abort_stalled', Buffer.alloc(0), { signer, game: gamePda(gameId) });
+
+export function delegateGameIx(payer: PublicKey, gameId: bigint, validator?: PublicKey) {
+  const pda = gamePda(gameId);
+  const i = build('delegate_game', u64(gameId), {
+    payer, pda,
+    buffer_pda: delegateBufferPdaFromDelegatedAccountAndOwnerProgram(pda, DUEL_PROGRAM_ID),
+    delegation_record_pda: delegationRecordPdaFromDelegatedAccount(pda),
+    delegation_metadata_pda: delegationMetadataPdaFromDelegatedAccount(pda),
+    owner_program: DUEL_PROGRAM_ID,
+    delegation_program: DELEGATION_PROGRAM_ID,
+    system_program: SystemProgram.programId,
+  });
+  if (validator) i.keys.push({ pubkey: validator, isSigner: false, isWritable: false });
+  return i;
+}
+
+export const placeBetIx = (signer: PublicKey, gameId: bigint, amount: bigint) =>
+  build('place_bet', u64(amount), { signer, game: gamePda(gameId) });
+
+export const commitDeckIx = (signer: PublicKey, gameId: bigint, root: Uint8Array) => {
+  if (root.length !== 32) throw new Error('root must be 32 bytes');
+  return build('commit_deck', Buffer.from(root), { signer, game: gamePda(gameId) });
+};
+
+export const revealCardIx = (signer: PublicKey, gameId: bigint, card: number, salt: Uint8Array, proof: Uint8Array[]) => {
+  if (proof.length !== TREE_DEPTH) throw new Error(`proof must have ${TREE_DEPTH} hashes`);
+  const len = Buffer.alloc(4); len.writeUInt32LE(proof.length);
+  return build('reveal_card', Buffer.concat([Buffer.from([card]), Buffer.from(salt), len, ...proof.map((h) => Buffer.from(h))]), { signer, game: gamePda(gameId) });
+};
+
+export const ACTIONS = { hit: 0, stand: 1, double: 2, split: 3 } as const;
+export const actIx = (signer: PublicKey, gameId: bigint, action: keyof typeof ACTIONS) =>
+  build('act', Buffer.from([ACTIONS[action]]), { signer, game: gamePda(gameId) });
+
+export const timeoutStandIx = (signer: PublicKey, gameId: bigint) =>
+  build('timeout_stand', Buffer.alloc(0), { signer, game: gamePda(gameId) });
+
+export const endGameIx = (signer: PublicKey, gameId: bigint) =>
+  build('end_game', Buffer.alloc(0), {
+    signer, game: gamePda(gameId), magic_program: MAGIC_PROGRAM_ID, magic_context: MAGIC_CONTEXT_ID,
+  });
+
+// ---- account decoding (layout asserted by a Rust test) ----
+
+export const STATUS = { waiting: 0, betting: 1, awaitDeck: 2, inRound: 3, finished: 4, settled: 5 } as const;
+export const STAGE = { dealing: 0, awaitAction: 1, pendingHit: 2, pendingDouble: 3, pendingSplit: 4, dealerDraw: 5, settled: 6 } as const;
+export const OUTCOME = ['bust', 'lose', 'push', 'win', 'blackjack'] as const;
+
+export interface HandState { bet: bigint; payout: bigint; cards: number[]; status: number; doubled: boolean; outcome: (typeof OUTCOME)[number] }
+export interface GameState {
+  players: PublicKey[]; dealer: PublicKey; bankrolls: bigint[]; bets: bigint[]; minBet: bigint; maxBet: bigint;
+  turnDeadline: bigint; gameId: bigint; roundsPlayed: number; maxRounds: number; nextCard: number; status: number;
+  betPlaced: boolean[];
+  houseFunded: boolean;
+  lamportsPerChip: bigint;
+  houseStake: bigint;
+  round: {
+    stage: number; turnPlayer: number; dealerCards: number[]; holeRevealed: boolean; dealerBlackjack: boolean;
+    players: { chips: bigint; hands: HandState[] }[];
+  };
+}
+
+const GAME_SIZE = 608;
+const ROUND_AT = 8 + 128;
+
+export function decodeGame(data: Uint8Array): GameState {
+  const b = Buffer.from(data);
+  if (b.length < 8 + GAME_SIZE || !b.subarray(0, 8).equals(Buffer.from(idl.accounts.find((a) => a.name.endsWith('::Game'))!.discriminator))) {
+    throw new Error('Not a bj-duel Game account');
+  }
+  const o = 8;
+  const pk = (at: number) => new PublicKey(b.subarray(o + at, o + at + 32));
+  const r = (at: number) => ROUND_AT + at;
+  const hand = (base: number): HandState => {
+    const n = b[base + 28]!;
+    return {
+      bet: b.readBigUInt64LE(base), payout: b.readBigUInt64LE(base + 8),
+      cards: [...b.subarray(base + 16, base + 16 + n)], status: b[base + 29]!, doubled: b[base + 30] === 1,
+      outcome: OUTCOME[b[base + 32]!]!,
+    };
+  };
+  const player = (i: number) => {
+    const base = r(i * 176);
+    const nh = b[base + 168]!;
+    return { chips: b.readBigUInt64LE(base), hands: Array.from({ length: nh }, (_, h) => hand(base + 8 + h * 40)) };
+  };
+  const rb = r(352);
+  const dn = b[rb + 12]!;
+  return {
+    players: [pk(0), pk(32)], dealer: pk(64),
+    bankrolls: [b.readBigUInt64LE(o + 504), b.readBigUInt64LE(o + 512)],
+    bets: [b.readBigUInt64LE(o + 520), b.readBigUInt64LE(o + 528)],
+    minBet: b.readBigUInt64LE(o + 536), maxBet: b.readBigUInt64LE(o + 544),
+    turnDeadline: b.readBigInt64LE(o + 552), gameId: b.readBigUInt64LE(o + 560),
+    roundsPlayed: b.readUInt16LE(o + 568), maxRounds: b.readUInt16LE(o + 570),
+    nextCard: b[o + 572]!, status: b[o + 573]!, betPlaced: [b[o + 574] === 1, b[o + 575] === 1],
+    houseFunded: b[o + 576] === 1, lamportsPerChip: b.readBigUInt64LE(o + 584), houseStake: b.readBigUInt64LE(o + 592),
+    round: {
+      stage: b[rb + 14]!, turnPlayer: b[rb + 15]!, dealerCards: [...b.subarray(rb, rb + dn)],
+      holeRevealed: b[rb + 13] === 1, dealerBlackjack: b[rb + 18] === 1,
+      players: [player(0), player(1)],
+    },
+  };
+}

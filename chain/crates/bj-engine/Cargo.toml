@@ -1,0 +1,12 @@
+[package]
+name = "bj-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Fixed-size, resumable blackjack round engine. Port of src/round.ts; verified against it by conformance vectors."
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
