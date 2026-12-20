@@ -4,7 +4,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { FairSession, MockVrf, createDeck } from '../src/index.js';
 import {
-  actIx, cardCommitment, cardId, commitDeckIx, joinGameIx, vaultPda, settleIx, fundHouseIx, cancelGameIx, abortStalledIx, merkleProof, merkleRoot, createGameIx, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, endGameIx, gamePda,
+  actIx, cardCommitment, cardId, commitDeckIx, joinGameIx, vaultPda, settleIx, fundHouseIx, cancelGameIx, abortStalledIx, setSessionIx, merkleProof, merkleRoot, createGameIx, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, endGameIx, gamePda,
   nextDealerMove, placeBetIx, revealCardIx, STAGE, STATUS, type GameState,
 } from '../src/chain/index.js';
 import idl from '../src/chain/bj_duel.idl.json' with { type: 'json' };
@@ -31,6 +31,8 @@ describe('decodeGame (bytes produced by the Rust program)', () => {
     expect(g.minBet).toBe(10n);
     expect(g.maxBet).toBe(50n);
     expect([g.houseFunded, g.lamportsPerChip, g.houseStake]).toEqual([true, 1000n, 400_000n]);
+    expect(g.dealerStalled).toBe(false);
+    expect(g.sessionKeys.map((k) => k.toBase58())).toEqual([new PublicKey(new Uint8Array(32)).toBase58(), new PublicKey(new Uint8Array(32)).toBase58()]);
     expect(g.players.map((p) => p.toBytes()[0])).toEqual([1, 2]);
     expect(g.dealer.toBytes()[0]).toBe(9);
     expect(g.round.stage).toBe(STAGE.settled);
@@ -74,6 +76,10 @@ describe('instruction builders follow the IDL', () => {
     expect(joinGameIx(b, 9n).keys.some((k) => k.pubkey.equals(vaultPda(9n)) && k.isWritable)).toBe(true);
     expect(cancelGameIx(a, 9n, g).data.length).toBe(8);
     expect(abortStalledIx(a, 9n).data.length).toBe(8);
+    const ss = setSessionIx(a, 9n, b);
+    expect(ss.data.length).toBe(8 + 32);
+    expect(new PublicKey(ss.data.subarray(8)).equals(b)).toBe(true);
+    expect(ss.keys[0]!.isSigner).toBe(true);
     expect(vaultPda(9n).equals(gamePda(9n))).toBe(false);
   });
   it('gamePda is deterministic per id', () => {

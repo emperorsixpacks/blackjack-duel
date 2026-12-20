@@ -106,6 +106,10 @@ export const cancelGameIx = (caller: PublicKey, gameId: bigint, g: { players: Pu
     player0: g.players[0]!, dealer: g.dealer, system_program: SystemProgram.programId,
   });
 
+/** A player authorises a throwaway key to bet and act for them in this game (nothing else). Either layer. */
+export const setSessionIx = (player: PublicKey, gameId: bigint, key: PublicKey) =>
+  build('set_session', key.toBuffer(), { signer: player, game: gamePda(gameId) });
+
 /** Rollup: anyone may end a game whose clock ran out on a bet or a dealer move. */
 export const abortStalledIx = (signer: PublicKey, gameId: bigint) =>
   build('abort_stalled', Buffer.alloc(0), { signer, game: gamePda(gameId) });
@@ -165,13 +169,15 @@ export interface GameState {
   houseFunded: boolean;
   lamportsPerChip: bigint;
   houseStake: bigint;
+  sessionKeys: PublicKey[];
+  dealerStalled: boolean;
   round: {
     stage: number; turnPlayer: number; dealerCards: number[]; holeRevealed: boolean; dealerBlackjack: boolean;
     players: { chips: bigint; hands: HandState[] }[];
   };
 }
 
-const GAME_SIZE = 608;
+const GAME_SIZE = 672;
 const ROUND_AT = 8 + 128;
 
 export function decodeGame(data: Uint8Array): GameState {
@@ -206,6 +212,7 @@ export function decodeGame(data: Uint8Array): GameState {
     roundsPlayed: b.readUInt16LE(o + 568), maxRounds: b.readUInt16LE(o + 570),
     nextCard: b[o + 572]!, status: b[o + 573]!, betPlaced: [b[o + 574] === 1, b[o + 575] === 1],
     houseFunded: b[o + 576] === 1, lamportsPerChip: b.readBigUInt64LE(o + 584), houseStake: b.readBigUInt64LE(o + 592),
+    sessionKeys: [pk(600), pk(632)], dealerStalled: b[o + 664] === 1,
     round: {
       stage: b[rb + 14]!, turnPlayer: b[rb + 15]!, dealerCards: [...b.subarray(rb, rb + dn)],
       holeRevealed: b[rb + 13] === 1, dealerBlackjack: b[rb + 18] === 1,

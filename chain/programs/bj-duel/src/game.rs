@@ -116,8 +116,12 @@ pub struct Game {
     pub lamports_per_chip: u64,
     /// Lamports the dealer put up to cover player winnings.
     pub house_stake: u64,
+    /// Optional throwaway keys that may bet and act for each player in this game (and nothing else).
+    pub session_keys: [Pubkey; PLAYERS],
+    /// Set when the game was aborted while the dealer owed a move: the house stake is slashed.
+    pub dealer_stalled: u8,
     pub bump: u8,
-    pub _pad: [u8; 7],
+    pub _pad: [u8; 6],
 }
 
 impl Game {
@@ -127,6 +131,14 @@ impl Game {
 
     pub fn round_mut(&mut self) -> &mut Round {
         bytemuck_cast_mut(&mut self.round_raw)
+    }
+
+    /// Seat of a signer that may *play*: the player's own key, or the session key they authorised.
+    pub fn seat_for_play(&self, key: &Pubkey) -> R<usize> {
+        let zero = Pubkey::default();
+        (0..PLAYERS)
+            .find(|&i| self.players[i] == *key || (self.session_keys[i] != zero && self.session_keys[i] == *key))
+            .ok_or(GameError::NotAPlayer)
     }
 
     pub fn player_index(&self, key: &Pubkey) -> R<usize> {
@@ -222,10 +234,19 @@ impl Game {
         if now < self.turn_deadline {
             return Err(GameError::NotYetTimedOut);
         }
+        // Betting stalls are the players' fault; a missing commit or reveal is the dealer's.
+        if self.status != BETTING {
+            self.dealer_stalled = 1;
+        }
         self.bets = [0; PLAYERS];
         self.bet_placed = [0; PLAYERS];
         self.status = FINISHED;
         Ok(())
+    }
+
+    /// Slash paid to each player when the dealer stalled: a quarter of the house stake apiece (half in total).
+    pub fn dealer_penalty(&self) -> u64 {
+        if self.dealer_stalled == 1 { self.house_stake / 4 } else { 0 }
     }
 
     /// Lamports owed to each player and to the dealer when the vault holds `vault` lamports.
@@ -234,7 +255,7 @@ impl Game {
         let mut left = vault;
         let mut out = [0u64; 3];
         for p in 0..PLAYERS {
-            let want = self.bankrolls[p].saturating_mul(self.lamports_per_chip);
+            let want = self.bankrolls[p].saturating_mul(self.lamports_per_chip).saturating_add(self.dealer_penalty());
             out[p] = want.min(left);
             left -= out[p];
         }
@@ -334,8 +355,10 @@ mod tests {
         assert_eq!(offset_of!(Game, house_funded), 576);
         assert_eq!(offset_of!(Game, lamports_per_chip), 584);
         assert_eq!(offset_of!(Game, house_stake), 592);
-        assert_eq!(offset_of!(Game, bump), 600);
-        assert_eq!(size_of::<Game>(), 608);
+        assert_eq!(offset_of!(Game, session_keys), 600);
+        assert_eq!(offset_of!(Game, dealer_stalled), 664);
+        assert_eq!(offset_of!(Game, bump), 665);
+        assert_eq!(size_of::<Game>(), 672);
     }
 
     #[test]
@@ -455,6 +478,38 @@ mod tests {
         assert_eq!(g.round().stage, bj_engine::AWAIT_ACTION);
         assert_eq!(g.abort_stalled(10_000), Err(GameError::WrongStatus));
         let _ = (leaves, cards);
+    }
+
+    #[test]
+    fn dealer_stall_slashes_the_house_stake_but_a_betting_stall_does_not() {
+        let mut g = new_game(10);
+        g.place_bet(0, 10, 0).unwrap();
+        g.place_bet(1, 10, 0).unwrap(); // dealer now owes the commit
+        g.abort_stalled(TURN_SECS).unwrap();
+        assert_eq!(g.dealer_stalled, 1);
+        assert_eq!(g.dealer_penalty(), 100_000);
+        // vault: two 100-chip buy-ins at 1000 lamports + a 400_000 house stake
+        assert_eq!(g.payouts(600_000), [200_000, 200_000, 200_000]);
+        assert_eq!(g.payouts(600_000).iter().sum::<u64>(), 600_000);
+
+        let mut g = new_game(11);
+        g.turn_deadline = 5;
+        g.abort_stalled(5).unwrap(); // nobody bet: players' stall
+        assert_eq!(g.dealer_stalled, 0);
+        assert_eq!(g.payouts(600_000), [100_000, 100_000, 400_000]);
+    }
+
+    #[test]
+    fn session_keys_can_play_for_their_player_only() {
+        let mut g = new_game(12);
+        let (a, b, k) = (g.players[0], g.players[1], Pubkey::new_unique());
+        assert_eq!(g.seat_for_play(&k), Err(GameError::NotAPlayer));
+        g.session_keys[1] = k;
+        assert_eq!((g.seat_for_play(&a), g.seat_for_play(&b), g.seat_for_play(&k)), (Ok(0), Ok(1), Ok(1)));
+        // the default (unset) key never matches an unset slot
+        assert_eq!(g.seat_for_play(&Pubkey::default()), Err(GameError::NotAPlayer));
+        // ...and the strict lookup used for authorising keys ignores session keys
+        assert_eq!(g.player_index(&k), Err(GameError::NotAPlayer));
     }
 
     #[test]

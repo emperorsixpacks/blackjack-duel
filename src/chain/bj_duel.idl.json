@@ -317,6 +317,39 @@
       ]
     },
     {
+      "name": "set_session",
+      "docs": [
+        "A player authorises a throwaway key to bet and act for them in this game. It can do nothing else:",
+        "payouts always go to the player's own key. Callable on either layer, by the player only."
+      ],
+      "discriminator": [
+        156,
+        135,
+        126,
+        111,
+        184,
+        206,
+        194,
+        141
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "key",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "place_bet",
       "discriminator": [
         222,
@@ -713,6 +746,25 @@
             "type": "u64"
           },
           {
+            "name": "session_keys",
+            "docs": [
+              "Optional throwaway keys that may bet and act for each player in this game (and nothing else)."
+            ],
+            "type": {
+              "array": [
+                "pubkey",
+                2
+              ]
+            }
+          },
+          {
+            "name": "dealer_stalled",
+            "docs": [
+              "Set when the game was aborted while the dealer owed a move: the house stake is slashed."
+            ],
+            "type": "u8"
+          },
+          {
             "name": "bump",
             "type": "u8"
           },
@@ -721,7 +773,7 @@
             "type": {
               "array": [
                 "u8",
-                7
+                6
               ]
             }
           }

@@ -195,9 +195,18 @@ pub mod bj_duel {
 
     // ---- rollup instructions ----
 
-    pub fn place_bet(ctx: Context<Play>, amount: u64) -> Result<()> {
+    /// A player authorises a throwaway key to bet and act for them in this game. It can do nothing else:
+    /// payouts always go to the player's own key. Callable on either layer, by the player only.
+    pub fn set_session(ctx: Context<Play>, key: Pubkey) -> Result<()> {
         let mut g = ctx.accounts.game.load_mut()?;
         let me = g.player_index(&ctx.accounts.signer.key()).map_err(map)?;
+        g.session_keys[me] = key;
+        Ok(())
+    }
+
+    pub fn place_bet(ctx: Context<Play>, amount: u64) -> Result<()> {
+        let mut g = ctx.accounts.game.load_mut()?;
+        let me = g.seat_for_play(&ctx.accounts.signer.key()).map_err(map)?;
         let now = Clock::get()?.unix_timestamp;
         g.place_bet(me, amount, now).map_err(map)
     }
@@ -222,7 +231,7 @@ pub mod bj_duel {
     /// `action`: 0 hit, 1 stand, 2 double, 3 split.
     pub fn act(ctx: Context<Play>, action: u8) -> Result<()> {
         let mut g = ctx.accounts.game.load_mut()?;
-        let me = g.player_index(&ctx.accounts.signer.key()).map_err(map)?;
+        let me = g.seat_for_play(&ctx.accounts.signer.key()).map_err(map)?;
         let now = Clock::get()?.unix_timestamp;
         g.act(me, action, now).map_err(map)
     }

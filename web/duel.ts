@@ -1,7 +1,7 @@
 import './polyfill.js';
-import { Connection, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import {
-  actIx, createGameIx, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, gamePda, joinGameIx, placeBetIx, STAGE, STATUS, vaultPda, type GameState,
+  actIx, createGameIx, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, gamePda, joinGameIx, placeBetIx, setSessionIx, STAGE, STATUS, vaultPda, type GameState,
 } from '../src/chain/duel.js';
 
 // ---- config ----
@@ -38,11 +38,23 @@ let wallet: Wallet | null = null;
 let gameId: bigint | null = null;
 let busy = false;
 
-async function sign(conn: Connection, ixs: TransactionInstruction[]) {
+/** Throwaway key for this game: authorised once (in the create/join transaction), then plays without wallet popups. */
+const sessionKey = (id: bigint, create = false): Keypair | null => {
+  const k = `bjduel/session/${id}`;
+  const saved = localStorage.getItem(k);
+  if (saved) return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(saved)));
+  if (!create) return null;
+  const kp = Keypair.generate();
+  localStorage.setItem(k, JSON.stringify([...kp.secretKey]));
+  return kp;
+};
+
+async function sign(conn: Connection, ixs: TransactionInstruction[], session?: Keypair | null) {
   const tx = new Transaction().add(...ixs);
   tx.feePayer = wallet!.publicKey;
   tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
-  const signed = await wallet!.signTransaction(tx);
+  if (session) { tx.feePayer = session.publicKey; tx.sign(session); } // rollup fees are free, so the key needs no balance
+  const signed = session ? tx : await wallet!.signTransaction(tx);
   const sig = await conn.sendRawTransaction(signed.serialize(), { skipPreflight: true });
   for (let i = 0; i < 80; i++) {
     const st = (await conn.getSignatureStatuses([sig])).value[0];
@@ -79,13 +91,13 @@ $('create').onclick = () => guarded(async () => {
   await sign(BASE, [createGameIx({
     creator: wallet!.publicKey, gameId: id, dealer: new PublicKey(info.dealer), bankroll: BANKROLL, minBet: 10n, maxBet: 100n, maxRounds: 5,
     lamportsPerChip: RATE, houseStake: buyIn * 2n,
-  })]);
+  }), setSessionIx(wallet!.publicKey, id, sessionKey(id, true)!.publicKey)]);
   await post('/fund', { gameId: id.toString() });
   enter(id);
 });
 $('join').onclick = () => guarded(async () => {
   const id = BigInt(($('gid') as HTMLInputElement).value.trim());
-  await sign(BASE, [joinGameIx(wallet!.publicKey, id)]);
+  await sign(BASE, [joinGameIx(wallet!.publicKey, id), setSessionIx(wallet!.publicKey, id, sessionKey(id, true)!.publicKey)]);
   enter(id);
 });
 
@@ -94,6 +106,10 @@ function enter(id: bigint) {
   $('setup').hidden = true; $('game').hidden = false; $('gameid').textContent = id.toString();
   void loop();
 }
+
+/** Bets and actions: signed by the session key when there is one (no popup), else by the wallet. */
+const playKey = () => sessionKey(gameId!)?.publicKey ?? wallet!.publicKey;
+const playTx = (ix: TransactionInstruction) => sign(ER, [ix], sessionKey(gameId!));
 
 // ---- polling + rendering ----
 /** The base-layer owner tells which layer holds the live state: while delegated, the delegation program owns it. */
@@ -141,11 +157,11 @@ function render(g: GameState, layer: string) {
       await post('/start', { gameId: gameId!.toString() });
     });
   } else if (g.status === STATUS.betting && !g.betPlaced[me]) {
-    c.innerHTML = `<div class="row">Bet: ${[10, 50, 100].map((b) => `<button data-bet="${b}">${b}</button>`).join('')}</div><p class="chips">Each bet is a transaction your wallet signs.</p>`;
-    c.querySelectorAll<HTMLButtonElement>('[data-bet]').forEach((b) => (b.onclick = () => guarded(async () => { await sign(ER, [placeBetIx(wallet!.publicKey, gameId!, BigInt(b.dataset.bet!))]); })));
+    c.innerHTML = `<div class="row">Bet: ${[10, 50, 100].map((b) => `<button data-bet="${b}">${b}</button>`).join('')}</div><p class="chips">Bets and actions are signed by a throwaway key you authorised when you joined: no wallet popups. It can only play this game; payouts always go to your wallet.</p>`;
+    c.querySelectorAll<HTMLButtonElement>('[data-bet]').forEach((b) => (b.onclick = () => guarded(async () => { await playTx(placeBetIx(playKey(), gameId!, BigInt(b.dataset.bet!))); })));
   } else if (myTurn) {
     c.innerHTML = `<div class="row">${(['hit', 'stand', 'double', 'split'] as const).map((a) => `<button data-a="${a}">${a}</button>`).join('')}</div>`;
-    c.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) => (b.onclick = () => guarded(async () => { await sign(ER, [actIx(wallet!.publicKey, gameId!, b.dataset.a as never)]); })));
+    c.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) => (b.onclick = () => guarded(async () => { await playTx(actIx(playKey(), gameId!, b.dataset.a as never)); })));
   } else if (g.status === STATUS.settled) {
     c.innerHTML = `<div class="big">Match settled. You hold ${g.bankrolls[me]} chips = ${(g.bankrolls[me]! * RATE).toString()} lamports, paid from the vault.</div><button id="new" class="ghost">New game</button>`;
     $('new').onclick = () => { localStorage.removeItem('bjduel/game'); location.reload(); };

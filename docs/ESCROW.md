@@ -17,14 +17,15 @@ Payout rule when the vault is short (players won more than the house stake cover
 
 - A player who stops acting is stood automatically by the dealer after 30 s (`timeout_stand`).
 - A missing bet, or a dealer who stops committing/revealing, is handled by `abort_stalled`: once the deadline passes, anyone may end the game. The unfinished round is discarded (bets are only debited when a round settles), and `settle` pays the bankrolls as they stood.
-- Known limitation: a dealer that stalls can void a round it is losing. A real deployment needs a dealer bond or a second dealer; not built.
+- **Dealer bond:** if the game is aborted while the dealer owed a commit or reveal, the house stake is slashed: each player gets their payout plus a quarter of the house stake (half in total), so stalling is never free for the dealer. A stall during *betting* is the players' and carries no slash. Caveat: a dealer that is only slow (more than 30 s late) is slashed too.
+- **Session keys:** `set_session(key)` lets a player authorise a throwaway key to bet and act for them in that one game. It cannot move funds: payouts always go to the player's own key. The wallet page sets it in the create/join transaction, so the only wallet popups are create/join and "start match".
 - Not covered: if every party disappears *after* delegation and nobody calls `end_game`, funds stay in the vault until someone does. `end_game` requires a finished game, and `abort_stalled` finishes a stalled one, so any party can complete the cycle.
 
 ## Verified
 
 - Rust unit tests: payout conservation for any vault size, stall/abort timing, layout.
 - Live devnet: `scripts/e2e-er.ts` (full match on a rollup, then `settle`: payouts equal bankrolls × rate, the vault ends at 0, and the total paid equals what went in) and `scripts/e2e-cancel.ts` (refund path; a stranger can't cancel).
-- Live devnet: `scripts/e2e-abort.ts` (both players bet, the dealer goes silent; an early abort is rejected, one after the 30 s deadline succeeds, and everyone is refunded exactly: 1,000,000 / 1,000,000 / 2,000,000 lamports, vault at 0).
+- Live devnet: `scripts/e2e-abort.ts` (both players bet, the dealer goes silent; an early abort is rejected, one after the 30 s deadline succeeds; players get 1,500,000 each (buy-in + 25% slash), the dealer keeps 1,000,000, vault at 0). `SESSION=1 scripts/e2e-bot.ts` plays a whole match with unfunded session keys.
 
 ## Not built
 

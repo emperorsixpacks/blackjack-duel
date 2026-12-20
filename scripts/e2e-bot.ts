@@ -1,9 +1,10 @@
 // Players play on the rollup while the dealer bot runs on its own, then the bot ends and settles the game.
+//   With SESSION=1 the players play with unfunded throwaway keys they authorised via set_session (no wallet popups).
 //   BJ_VRF_PROGRAM_ID=... SOLANA_KEYPAIR=~/.config/solana/bj-devnet.json npx tsx scripts/e2e-bot.ts
 import { readFileSync } from 'node:fs';
 import { Connection, Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
 import {
-  actIx, createGameIx, decodeGame, delegateGameIx, fundHouseIx, gamePda, joinGameIx, OnChainVrf, placeBetIx, runDealerBot, sendTx, STAGE,
+  actIx, createGameIx, decodeGame, setSessionIx, delegateGameIx, fundHouseIx, gamePda, joinGameIx, OnChainVrf, placeBetIx, runDealerBot, sendTx, STAGE,
   STATUS, vaultPda, web3Client,
 } from '../src/chain/index.js';
 import { FairSession } from '../src/index.js';
@@ -26,6 +27,10 @@ await sendTx(BASE, [fundHouseIx(dealer.publicKey, gameId)], dealer);
 await sendTx(BASE, [joinGameIx(players[1]!.publicKey, gameId)], players[1]!);
 const fair = new FairSession(`bot-${gameId}`, new OnChainVrf({ client: web3Client(BASE, dealer), programId: new PublicKey(process.env.BJ_VRF_PROGRAM_ID!), payer: dealer.publicKey, timeoutMs: 60_000 }));
 await fair.whenReady();
+// Optional: authorise unfunded throwaway keys that play instead of the wallets (same tx as nothing else, base layer).
+const useSession = process.env.SESSION === '1';
+const actors = useSession ? players.map(() => Keypair.generate()) : players;
+if (useSession) for (const [i, p] of players.entries()) await sendTx(BASE, [setSessionIx(p.publicKey, gameId, actors[i]!.publicKey)], p);
 const identity = (await (await fetch(ER_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}' })).json() as any).result.identity;
 await sendTx(BASE, [delegateGameIx(dealer.publicKey, gameId, new PublicKey(identity))], dealer);
 log('delegated; starting dealer bot and players');
@@ -42,14 +47,14 @@ let settledFlag = false; void bot.then(() => (settledFlag = true));
     const g = decodeGame(a.data);
     try {
       if (g.status === STATUS.betting) {
-        for (const [i, p] of players.entries()) if (!g.betPlaced[i]) await sendTx(ER, [placeBetIx(p.publicKey, gameId, 10n + BigInt(i) * 10n)], p);
+        for (const i of [0, 1]) if (!g.betPlaced[i]) await sendTx(ER, [placeBetIx(actors[i]!.publicKey, gameId, 10n + BigInt(i) * 10n)], actors[i]!);
       } else if (g.status === STATUS.inRound && g.round.stage === STAGE.awaitAction) {
         const pi = g.round.turnPlayer;
         const hand = g.round.players[pi]!.hands.find((h) => h.status === 0)!;
         let s = 0, aces = 0;
         for (const c of hand.cards) { const r = c % 13; if (r === 0) { aces++; s += 1; } else s += r >= 9 ? 10 : r + 1; }
         const total = aces && s + 10 <= 21 ? s + 10 : s;
-        await sendTx(ER, [actIx(players[pi]!.publicKey, gameId, total < 17 ? 'hit' : 'stand')], players[pi]!);
+        await sendTx(ER, [actIx(actors[pi]!.publicKey, gameId, total < 17 ? 'hit' : 'stand')], actors[pi]!);
       }
     } catch (e) { log('player tx retry:', (e as Error).message.slice(0, 80)); }
     await sleep(400);

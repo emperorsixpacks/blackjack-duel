@@ -123,4 +123,4 @@ npm run web      # open http://localhost:5173/duel.html with a Solana wallet set
 - `scripts/dealer-service.ts` is a small HTTP wrapper (`/info`, `/fund`, `/start`, `/status/:id`) with a cap on the house stake per game and a cap on concurrent games.
 - `web/duel.html` is the wallet UI: create/join, start (delegate), then bet and act, each a transaction your wallet signs. Payout comes from the vault.
 - Live checks on devnet: `scripts/e2e-bot.ts` (bot), `scripts/e2e-service.ts` (HTTP service, secret revealed at the end). I also drove `duel.html` in a browser with a mock wallet against a scripted opponent through a full 5-round match to settlement.
-- Not tested: a real wallet extension (Phantom), mobile, other browsers. Each action needs a wallet popup; a session key would fix that.
+- Bets and actions use a session key authorised in the create/join transaction, so a full match needs 2 wallet popups (create or join, and start). Not tested: a real wallet extension (Phantom), mobile, other browsers.

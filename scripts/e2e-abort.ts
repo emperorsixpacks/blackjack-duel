@@ -1,5 +1,5 @@
 // Stalled dealer: both players bet, nobody commits the deck. After the deadline anyone aborts, the game is
-// undelegated and settled, and every player gets back exactly their buy-in (the dealer, its house stake).
+// undelegated and settled. Each player gets their buy-in back plus a quarter of the house stake (the dealer's bond).
 //   SOLANA_KEYPAIR=~/.config/solana/bj-devnet.json npx tsx scripts/e2e-abort.ts
 import { readFileSync } from 'node:fs';
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
@@ -71,6 +71,6 @@ await send(BASE, [settleIx(keeper.publicKey, gameId, final)], keeper, 'settle');
 const after = await Promise.all([p0, p1, dealer].map((k) => BASE.getBalance(k.publicKey, 'confirmed')));
 const paid = after.map((a, i) => a - before[i]!);
 log('settled:', paid, 'vault left', await BASE.getBalance(vaultPda(gameId)));
-const ok = early && paid[0] === 1_000_000 && paid[1] === 1_000_000 && paid[2] === 2_000_000 && (await BASE.getBalance(vaultPda(gameId))) === 0;
-log(ok ? 'PASS: stalled dealer aborted, everyone refunded exactly' : 'FAIL');
+const ok = early && paid[0] === 1_500_000 && paid[1] === 1_500_000 && paid[2] === 1_000_000 && (await BASE.getBalance(vaultPda(gameId))) === 0;
+log(ok ? 'PASS: stalled dealer aborted; players refunded plus a 25% house-stake slash each' : 'FAIL');
 process.exit(ok ? 0 : 1);
