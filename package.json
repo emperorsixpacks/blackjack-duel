@@ -11,7 +11,8 @@
     "serve": "tsx scripts/serve.ts",
     "client": "tsx scripts/client.ts",
     "web": "vite --config web/vite.config.ts",
-    "web:build": "vite build --config web/vite.config.ts"
+    "web:build": "vite build --config web/vite.config.ts",
+    "dealer-service": "tsx scripts/dealer-service.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -25,6 +26,7 @@
     "@magicblock-labs/ephemeral-rollups-sdk": "^0.18.2",
     "@noble/hashes": "^2.5.1",
     "@solana/web3.js": "^1.99.0",
+    "buffer": "^6.0.3",
     "ws": "^8.23.4"
   }
 }

@@ -111,3 +111,16 @@ npm run web:build # static bundle in dist-web/
 Lobby (create / join by code), cards, bets, actions, turn timer, dealer line, free-text "talk to the dealer" (a suggestion you must confirm with a button), reconnect after a refresh (token in localStorage), and a fairness panel that re-verifies the whole match in the browser from the revealed secret and VRF value once the match ends.
 
 Not built: wallet connection and on-chain wagering in the UI. Escrow (Project 6) works from scripts against devnet, but the WebSocket table still plays with in-game chips, so the UI does not move money. Wiring them together (a server-side dealer bot driving the rollup, wallet adapter in the page) is the main remaining work.
+
+# On-chain play with wallets (joins Projects 5-7)
+
+```
+BJ_VRF_PROGRAM_ID=HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3 SOLANA_KEYPAIR=~/.config/solana/bj-devnet.json npm run dealer-service   # :8787
+npm run web      # open http://localhost:5173/duel.html with a Solana wallet set to devnet
+```
+
+- `src/chain/dealer-bot.ts` runs one game's dealer end to end: VRF-derived deck, commit/reveal, stand for stalled players, abort stalls, `end_game`, `settle`.
+- `scripts/dealer-service.ts` is a small HTTP wrapper (`/info`, `/fund`, `/start`, `/status/:id`) with a cap on the house stake per game and a cap on concurrent games.
+- `web/duel.html` is the wallet UI: create/join, start (delegate), then bet and act, each a transaction your wallet signs. Payout comes from the vault.
+- Live checks on devnet: `scripts/e2e-bot.ts` (bot), `scripts/e2e-service.ts` (HTTP service, secret revealed at the end). I also drove `duel.html` in a browser with a mock wallet against a scripted opponent through a full 5-round match to settlement.
+- Not tested: a real wallet extension (Phantom), mobile, other browsers. Each action needs a wallet popup; a session key would fix that.
