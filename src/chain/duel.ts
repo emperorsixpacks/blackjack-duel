@@ -158,7 +158,9 @@ export const endGameIx = (signer: PublicKey, gameId: bigint) =>
 // ---- account decoding (layout asserted by a Rust test) ----
 
 export const STATUS = { waiting: 0, betting: 1, awaitDeck: 2, inRound: 3, finished: 4, settled: 5 } as const;
-export const STAGE = { dealing: 0, awaitAction: 1, pendingHit: 2, pendingDouble: 3, pendingSplit: 4, dealerDraw: 5, settled: 6 } as const;
+/** Deck position of the dealer's hole card (revealed only when needed). */
+export const HOLE_INDEX = 5;
+export const STAGE = { dealing: 0, awaitAction: 1, pendingHit: 2, pendingDouble: 3, pendingSplit: 4, dealerDraw: 5, settled: 6, hole: 7 } as const;
 export const OUTCOME = ['bust', 'lose', 'push', 'win', 'blackjack'] as const;
 
 export interface HandState { bet: bigint; payout: bigint; cards: number[]; status: number; doubled: boolean; outcome: (typeof OUTCOME)[number] }

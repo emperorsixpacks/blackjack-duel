@@ -1,6 +1,6 @@
 import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
 import type { FairSession } from '../fair/session.js';
-import { cardCommitment, cardId, commitDeckIx, merkleProof, merkleRoot, revealCardIx, STAGE, STATUS, timeoutStandIx, type GameState } from './duel.js';
+import { HOLE_INDEX, cardCommitment, cardId, commitDeckIx, merkleProof, merkleRoot, revealCardIx, STAGE, STATUS, timeoutStandIx, type GameState } from './duel.js';
 
 /**
  * The dealer's whole job, as a pure function of on-chain state: what (if anything) should it send next?
@@ -21,10 +21,12 @@ export function nextDealerMove(
 
   if (g.status === STATUS.inRound) {
     const s = g.round.stage;
-    const needsCard = s === STAGE.dealing || s === STAGE.pendingHit || s === STAGE.pendingDouble || s === STAGE.pendingSplit || s === STAGE.dealerDraw;
+    const needsCard = s === STAGE.dealing || s === STAGE.pendingHit || s === STAGE.pendingDouble || s === STAGE.pendingSplit || s === STAGE.dealerDraw || s === STAGE.hole;
     if (needsCard) {
-      const card = o.fair.deckFor(round)[g.nextCard]!;
-      return revealCardIx(o.signer, g.gameId, cardId(card), o.fair.saltFor(round, g.nextCard), merkleProof(leaves(), g.nextCard));
+      // The hole card is deck position 5 and is only revealed when needed; everything else is drawn in order.
+      const index = s === STAGE.hole ? HOLE_INDEX : g.nextCard;
+      const card = o.fair.deckFor(round)[index]!;
+      return revealCardIx(o.signer, g.gameId, cardId(card), o.fair.saltFor(round, index), merkleProof(leaves(), index));
     }
     if (s === STAGE.awaitAction && BigInt(o.nowSec) >= g.turnDeadline) return timeoutStandIx(o.signer, g.gameId);
   }

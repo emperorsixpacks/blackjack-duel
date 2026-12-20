@@ -135,6 +135,14 @@ describe('dealer move selection', () => {
     }
   });
 
+  it('reveals the hole card (position 5) out of order, and the next draw is position 6', async () => {
+    const fair = await mkFair();
+    const hole = nextDealerMove(base({ status: STATUS.inRound, nextCard: 6 }, { stage: STAGE.hole }), { signer: dealer, fair, nowSec: 0 })!;
+    expect(hole.data[8]).toBe(cardId(fair.deckFor(1)[5]!));
+    const hit = nextDealerMove(base({ status: STATUS.inRound, nextCard: 6 }, { stage: STAGE.pendingHit }), { signer: dealer, fair, nowSec: 0 })!;
+    expect(hit.data[8]).toBe(cardId(fair.deckFor(1)[6]!));
+  });
+
   it('waits for players, stands for them only after the deadline, and is idle otherwise', async () => {
     const fair = await mkFair();
     const turn = base({ status: STATUS.inRound, turnDeadline: 1000n }, { stage: STAGE.awaitAction });

@@ -37,7 +37,8 @@ log('delegated; starting dealer bot and players');
 
 const stop = new AbortController();
 const bot = runDealerBot({ base: BASE, er: ER, dealer, gameId, fair, signal: stop.signal, onEvent: (e) => log('bot:', e) });
-let settledFlag = false; void bot.then(() => (settledFlag = true));
+let settledFlag = false;
+let holeLeaks = 0, holeChecks = 0; // the hole card must not be in the account while players act (unless the up-card forced a peek) void bot.then(() => (settledFlag = true));
 
 // Players: bet when it is time, stand on 17+, otherwise hit. They only ever sign their own bets and actions.
 (async () => {
@@ -49,6 +50,8 @@ let settledFlag = false; void bot.then(() => (settledFlag = true));
       if (g.status === STATUS.betting) {
         for (const i of [0, 1]) if (!g.betPlaced[i]) await sendTx(ER, [placeBetIx(actors[i]!.publicKey, gameId, 10n + BigInt(i) * 10n)], actors[i]!);
       } else if (g.status === STATUS.inRound && g.round.stage === STAGE.awaitAction) {
+        const up = g.round.dealerCards[0]! % 13;
+        if (up < 9 && up !== 0) { holeChecks++; if (g.round.dealerCards.length !== 1) holeLeaks++; }
         const pi = g.round.turnPlayer;
         const hand = g.round.players[pi]!.hands.find((h) => h.status === 0)!;
         let s = 0, aces = 0;
@@ -65,6 +68,7 @@ const final = await bot;
 const vault = await BASE.getBalance(vaultPda(gameId));
 log('final', { status: final.status, bankrolls: final.bankrolls.map(String), vault });
 const after = decodeGame((await BASE.getAccountInfo(gamePda(gameId), 'confirmed'))!.data);
-const ok = after.status === STATUS.settled && vault === 0 && final.roundsPlayed === 3;
+log({ holeChecks, holeLeaks });
+const ok = holeLeaks === 0 && after.status === STATUS.settled && vault === 0 && final.roundsPlayed === 3;
 log(ok ? 'PASS: dealer bot ran the whole match, undelegated and settled it' : 'FAIL');
 process.exit(ok ? 0 : 1);

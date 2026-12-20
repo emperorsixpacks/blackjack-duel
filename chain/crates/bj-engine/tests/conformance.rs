@@ -32,8 +32,14 @@ fn matches_typescript_engine_on_every_vector() {
         let (mut next, mut a) = (0usize, 0usize);
         loop {
             while r.needs_card() {
-                r.supply(c.deck[next]).unwrap_or_else(|e| panic!("case {n}: supply {e:?}"));
-                next += 1;
+                // the hole card is deck position 5 whenever it is asked for; every other draw goes in order
+                let hole = r.stage == HOLE;
+                let idx = if hole { HOLE_INDEX as usize } else { next };
+                r.supply(c.deck[idx]).unwrap_or_else(|e| panic!("case {n}: supply {e:?}"));
+                if !hole {
+                    next += 1;
+                    if next == HOLE_INDEX as usize { next += 1; }
+                }
             }
             if r.is_settled() {
                 break;

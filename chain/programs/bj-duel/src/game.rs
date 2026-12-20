@@ -1,7 +1,7 @@
 //! Pure game logic for one duel, independent of Anchor so it can be unit-tested on the host.
 use anchor_lang::prelude::*;
 use solana_sha256_hasher::hashv;
-use bj_engine::{EngineError, Round, DECK, PLAYERS, STAND};
+use bj_engine::{EngineError, Round, DECK, HOLE, HOLE_INDEX, PLAYERS, STAND};
 
 /// `Round` stored as 8-byte words so the account type needs no foreign types (keeps IDL generation simple).
 pub const ROUND_WORDS: usize = core::mem::size_of::<Round>() / 8;
@@ -125,6 +125,11 @@ pub struct Game {
 }
 
 impl Game {
+    /// Deck position the dealer must reveal next: the hole card when asked for, otherwise the next in order.
+    pub fn card_index(&self) -> u8 {
+        if self.round().stage == HOLE { HOLE_INDEX } else { self.next_card }
+    }
+
     pub fn round(&self) -> &Round {
         bytemuck_cast_ref(&self.round_raw)
     }
@@ -186,13 +191,20 @@ impl Game {
         if !self.round().needs_card() {
             return Err(GameError::NoCardNeeded);
         }
-        let i = self.next_card as usize;
-        let leaf = card_commitment(self.game_id, self.rounds_played, self.next_card, card, salt);
+        let i = self.card_index() as usize;
+        let leaf = card_commitment(self.game_id, self.rounds_played, i as u8, card, salt);
         if i >= DECK || !verify_merkle(&self.deck_root, leaf, i, proof) {
             return Err(GameError::BadCardProof);
         }
+        let hole_draw = self.round().stage == HOLE;
         self.round_mut().supply(card)?;
-        self.next_card += 1;
+        // The hole card (position 5) is revealed out of order, only when needed; every other draw is in order.
+        if !hole_draw {
+            self.next_card += 1;
+            if self.next_card == HOLE_INDEX {
+                self.next_card += 1;
+            }
+        }
         self.after_round_change(now);
         Ok(())
     }
@@ -319,7 +331,7 @@ mod tests {
 
     fn deal_all(g: &mut Game, cards: &[u8; DECK], leaves: &[[u8; 32]]) {
         while g.status == IN_ROUND && g.round().needs_card() {
-            let i = g.next_card as usize;
+            let i = g.card_index() as usize;
             g.reveal_card(cards[i], &salt(i as u8), &merkle_proof(leaves, i), 0).unwrap();
         }
     }
@@ -394,6 +406,10 @@ mod tests {
         g.act(0, STAND, 100).unwrap();
         assert_eq!(g.turn_deadline, 130);
         g.act(1, STAND, 101).unwrap();
+        // players are done, but the hole card has not been revealed: nothing is settled yet
+        assert_eq!((g.status, g.round().dealer_n, g.card_index()), (IN_ROUND, 1, 5));
+        assert_eq!(g.bankrolls, [100, 100]);
+        deal_all(&mut g, &cards, &leaves);
         assert_eq!(g.bankrolls, [110, 90]);
         assert_eq!(g.status, FINISHED);
         assert_eq!(g.rounds_played, 1);
@@ -410,7 +426,8 @@ mod tests {
         g.commit_deck(root, 0).unwrap();
         deal_all(&mut g, &cards, &leaves);
         g.act(0, STAND, 100).unwrap();
-        g.act(1, STAND, 101).unwrap(); // round 1 settled; p0 19 beats dealer 17, p1 15 loses
+        g.act(1, STAND, 101).unwrap();
+        deal_all(&mut g, &cards, &leaves); // hole card out: round 1 settled; p0 19 beats dealer 17, p1 15 loses
         let mut bytes = Game::DISCRIMINATOR.to_vec();
         bytes.extend_from_slice(bytemuck::bytes_of(&g));
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -550,7 +567,7 @@ mod tests {
         g.place_bet(1, 10, 0).unwrap();
         let (root, leaves, cards) = commits(&g, &[KS, S8, D7, H9, H7, KC]);
         g.commit_deck(root, 0).unwrap();
-        for i in 0..6 {
+        for i in 0..5 {
             g.reveal_card(cards[i], &salt(i as u8), &merkle_proof(&leaves, i), 1000).unwrap();
         }
         assert_eq!(g.turn_deadline, 1030);
@@ -571,6 +588,7 @@ mod tests {
         deal_all(&mut g, &cards, &leaves);
         g.act(0, STAND, 0).unwrap();
         g.act(1, STAND, 0).unwrap();
+        deal_all(&mut g, &cards, &leaves);
         assert_eq!(g.bankrolls, [110, 5]);
         assert_eq!(g.status, FINISHED);
         assert_eq!(g.rounds_played, 1);

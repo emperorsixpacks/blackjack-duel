@@ -136,7 +136,7 @@ function render(g: GameState, layer: string) {
   const me = mine(g);
   const label = ['Waiting for opponent', 'Betting', 'Dealer is shuffling…', 'Playing', 'Match over: settling', 'Settled'][g.status] ?? '';
   $('status').textContent = `${label} · round ${Math.min(g.roundsPlayed + 1, g.maxRounds)}/${g.maxRounds} · ${layer}`;
-  let html = `<div class="seat"><h3>Dealer</h3><div class="hand">${g.round.dealerCards.map(card).join('')}${g.status === STATUS.inRound && !g.round.holeRevealed ? '<div class="playing-card down">?</div>' : ''}</div></div>`;
+  let html = `<div class="seat"><h3>Dealer</h3><div class="hand">${g.round.dealerCards.map(card).join('')}${g.status === STATUS.inRound && g.round.dealerCards.length < 2 ? '<div class="playing-card down">?</div>' : ''}</div></div>`;
   g.players.forEach((p, i) => {
     const rp = g.status >= STATUS.inRound || g.round.stage === STAGE.settled ? g.round.players[i] : undefined;
     html += `<div class="seat ${i === me ? 'me' : ''}"><h3>${i === me ? 'You' : 'Opponent'} <span class="chips">${g.bankrolls[i]} chips · <code>${esc(p.toBase58().slice(0, 6))}…</code>${g.betPlaced[i] ? ' · bet in' : ''}</span></h3><div class="hands">`;

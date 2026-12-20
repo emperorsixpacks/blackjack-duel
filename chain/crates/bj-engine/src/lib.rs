@@ -58,6 +58,11 @@ pub const PENDING_DOUBLE: u8 = 3;
 pub const PENDING_SPLIT: u8 = 4;
 pub const DEALER_DRAW: u8 = 5;
 pub const SETTLED: u8 = 6;
+/// Waiting for the dealer's hole card (deck position 5). It stays unrevealed on-chain until it is needed:
+/// right after the deal when the up-card is an ace or ten (the peek), otherwise once the players are done.
+pub const HOLE: u8 = 7;
+/// Deck position of the dealer's hole card.
+pub const HOLE_INDEX: u8 = 5;
 
 // actions
 pub const HIT: u8 = 0;
@@ -136,7 +141,7 @@ impl Round {
     }
 
     pub fn needs_card(&self) -> bool {
-        matches!(self.stage, DEALING | PENDING_HIT | PENDING_DOUBLE | PENDING_SPLIT | DEALER_DRAW)
+        matches!(self.stage, DEALING | PENDING_HIT | PENDING_DOUBLE | PENDING_SPLIT | DEALER_DRAW | HOLE)
     }
 
     pub fn is_settled(&self) -> bool {
@@ -155,10 +160,10 @@ impl Round {
                     0 | 1 => self.push_hand(self.step as usize, 0, card),
                     2 => self.push_dealer(card),
                     3 | 4 => self.push_hand(self.step as usize - 3, 0, card),
-                    5 => self.push_dealer(card),
                     _ => return Err(EngineError::WrongStage),
                 }
-                if self.step == 5 {
+                if self.step == 4 {
+                    self.step = 0;
                     self.after_deal();
                 } else {
                     self.step += 1;
@@ -188,6 +193,16 @@ impl Round {
                 } else {
                     self.step = 0;
                     self.advance(p, h);
+                }
+            }
+            HOLE => {
+                self.push_dealer(card);
+                self.hole_revealed = 1;
+                if self.step == 0 {
+                    self.after_peek();
+                } else {
+                    self.step = 0;
+                    self.finish();
                 }
             }
             DEALER_DRAW => {
@@ -302,6 +317,7 @@ impl Round {
         }
     }
 
+    /// All four opening cards are out; the hole card is not. Players' naturals are known now.
     fn after_deal(&mut self) {
         for p in 0..PLAYERS {
             let hand = &mut self.players[p].hands[0];
@@ -310,21 +326,30 @@ impl Round {
             }
         }
         if rank_value(self.dealer[0]) >= 10 {
-            let bj = evaluate(&self.dealer[..2]).0 == 21;
-            self.dealer_blackjack = bj as u8;
-            if bj {
-                for p in 0..PLAYERS {
-                    for h in 0..self.players[p].nhands as usize {
-                        if self.players[p].hands[h].status == ACTIVE {
-                            self.players[p].hands[h].status = STOOD;
-                        }
+            // The dealer peeks: only now does the hole card come out.
+            self.stage = HOLE;
+            self.step = 0;
+        } else {
+            self.advance(0, 0);
+        }
+    }
+
+    /// The hole card is in after a peek.
+    fn after_peek(&mut self) {
+        let bj = evaluate(&self.dealer[..2]).0 == 21;
+        self.dealer_blackjack = bj as u8;
+        if bj {
+            for p in 0..PLAYERS {
+                for h in 0..self.players[p].nhands as usize {
+                    if self.players[p].hands[h].status == ACTIVE {
+                        self.players[p].hands[h].status = STOOD;
                     }
                 }
-                self.finish();
-                return;
             }
+            self.finish();
+        } else {
+            self.advance(0, 0);
         }
-        self.advance(0, 0);
     }
 
     fn advance(&mut self, from_p: usize, from_h: usize) {
@@ -349,6 +374,12 @@ impl Round {
     }
 
     fn finish(&mut self) {
+        if self.dealer_n < 2 {
+            // Players are done and nobody has seen the hole card yet: the dealer reveals it now.
+            self.stage = HOLE;
+            self.step = 1;
+            return;
+        }
         self.hole_revealed = 1;
         let contested = self.players.iter().any(|p| p.hands[..p.nhands as usize].iter().any(|h| h.status == STOOD));
         if contested && self.dealer_must_hit() {
@@ -416,8 +447,13 @@ mod tests {
         let mut a = 0;
         loop {
             while r.needs_card() {
-                r.supply(deck[i]).unwrap();
-                i += 1;
+                if r.stage == HOLE {
+                    r.supply(deck[HOLE_INDEX as usize]).unwrap();
+                } else {
+                    r.supply(deck[i]).unwrap();
+                    i += 1;
+                    if i == HOLE_INDEX as usize { i += 1; }
+                }
             }
             if r.is_settled() || a == acts.len() {
                 return r;
@@ -495,11 +531,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_out_of_turn_and_illegal() {
+    fn hole_card_is_requested_only_when_needed() {
+        // Up-card ten: the hole is requested right after the deal (the peek), at deck position 5.
         let mut r = Round::start([10, 10], [0, 0]).unwrap();
-        for card in [c("9S"), c("8S"), c("6D"), c("9H"), c("8H"), c("KC")] {
+        for card in [c("9S"), c("8S"), c("KD"), c("9H"), c("8H")] {
             r.supply(card).unwrap();
         }
+        assert_eq!((r.stage, r.dealer_n), (HOLE, 1));
+        r.supply(c("7C")).unwrap();
+        assert_eq!((r.stage, r.dealer_n, r.hole_revealed), (AWAIT_ACTION, 2, 1));
+
+        // Up-card six: players act first; the hole is requested once they are done.
+        let mut r = Round::start([10, 10], [0, 0]).unwrap();
+        for card in [c("9S"), c("8S"), c("6D"), c("9H"), c("8H")] {
+            r.supply(card).unwrap();
+        }
+        r.act(0, STAND).unwrap();
+        r.act(1, STAND).unwrap();
+        assert_eq!((r.stage, r.dealer_n), (HOLE, 1));
+        r.supply(c("KC")).unwrap(); // 6 + 10 = 16: dealer must draw
+        assert_eq!(r.stage, DEALER_DRAW);
+    }
+
+    #[test]
+    fn rejects_out_of_turn_and_illegal() {
+        let mut r = Round::start([10, 10], [0, 0]).unwrap();
+        for card in [c("9S"), c("8S"), c("6D"), c("9H"), c("8H")] {
+            r.supply(card).unwrap();
+        }
+        assert_eq!((r.stage, r.dealer_n), (AWAIT_ACTION, 1), "no peek on a 6: the hole card stays out of the account");
         assert_eq!(r.act(1, STAND), Err(EngineError::NotYourTurn));
         assert_eq!(r.act(0, DOUBLE), Err(EngineError::IllegalAction)); // no chips
         assert_eq!(r.act(0, SPLIT), Err(EngineError::IllegalAction));
