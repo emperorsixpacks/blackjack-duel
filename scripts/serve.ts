@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { OnChainVrf, web3Client } from '../src/chain/index.js';
+import { startChainService } from '../src/chain/service.js';
+import { groqFromEnv } from '../src/dealer/groq.js';
 import { startServer } from '../src/server/index.js';
 
 // Real VRF when configured, otherwise the DEV-ONLY mock (decks are then NOT provably fair).
@@ -20,3 +22,13 @@ if (programId) {
 
 const { port } = await startServer({ port: Number(process.env.PORT ?? 8080), randomness });
 console.log(`Blackjack duel server listening on ws://localhost:${port}`);
+
+// One process, both modes: with a VRF program and a dealer key configured, the on-chain dealer service runs too
+// (the wallet/wager tab of the web app talks to it).
+if (programId) {
+  const dealer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.SOLANA_KEYPAIR!.replace(/^~/, process.env.HOME ?? ''), 'utf8'))));
+  const svc = await startChainService({ dealer, vrfProgram: new PublicKey(programId), chat: groqFromEnv(), port: Number(process.env.CHAIN_PORT ?? 8787) });
+  console.log(`On-chain dealer service for ${dealer.publicKey.toBase58()} on http://localhost:${svc.port}`);
+} else {
+  console.warn('On-chain play is off (set BJ_VRF_PROGRAM_ID and SOLANA_KEYPAIR to enable the Wager tab).');
+}

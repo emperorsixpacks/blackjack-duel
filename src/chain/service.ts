@@ -1,0 +1,106 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { Connection, Keypair, PublicKey } from '@solana/web3.js';
+import type { ChatFn } from '../dealer/groq.js';
+import { FairSession } from '../fair/session.js';
+import { runDealerBot, sendTx } from './dealer-bot.js';
+import { decodeGame, DUEL_PROGRAM_ID, fundHouseIx, gamePda, STATUS, type GameState } from './duel.js';
+import { OnChainVrf, web3Client } from './onchain-vrf.js';
+import { GameWatcher } from './watcher.js';
+
+export interface ChainServiceOptions {
+  dealer: Keypair;
+  vrfProgram: PublicKey;
+  chat: ChatFn | null;
+  port?: number;
+  baseUrl?: string;
+  erUrl?: string;
+  /** Largest house stake (lamports) the service will put up for one game. */
+  maxHouseLamports?: bigint;
+  maxGames?: number;
+}
+
+interface Run { status: 'running' | 'done' | 'error'; fair: FairSession; watcher: GameWatcher; message?: string }
+
+/**
+ * HTTP side of on-chain play. Players create/join/delegate with their own wallets; this service is the game's
+ * dealer key: it funds the house stake, runs the dealer bot, and hosts the AI dealer (read-only commentary and
+ * suggestions). Endpoints: GET /info, POST /fund, POST /start, GET /status/:id, POST /say.
+ */
+export function startChainService(o: ChainServiceOptions): Promise<{ port: number; server: Server; close: () => void }> {
+  const BASE = new Connection(o.baseUrl ?? 'https://api.devnet.solana.com', 'confirmed');
+  const erUrl = o.erUrl ?? 'https://devnet.magicblock.app';
+  const ER = new Connection(erUrl, { commitment: 'confirmed', wsEndpoint: erUrl.replace('https', 'wss') });
+  const maxHouse = o.maxHouseLamports ?? 50_000_000n;
+  const maxGames = o.maxGames ?? 10;
+  const runs = new Map<string, Run>();
+
+  const load = async (conn: Connection, id: bigint) => { const a = await conn.getAccountInfo(gamePda(id), 'confirmed'); return a ? decodeGame(a.data) : null; };
+  /** The base layer owns the account unless it is delegated; then the rollup has the live copy. */
+  const live = async (id: bigint): Promise<GameState | null> => {
+    const b = await BASE.getAccountInfo(gamePda(id), 'confirmed');
+    if (!b) return null;
+    if (b.owner.equals(DUEL_PROGRAM_ID)) return decodeGame(b.data);
+    return load(ER, id);
+  };
+  const json = (res: ServerResponse, code: number, body: unknown) => {
+    res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' });
+    res.end(JSON.stringify(body, (_, v) => (typeof v === 'bigint' ? v.toString() : v)));
+  };
+  const body = (req: IncomingMessage) => new Promise<any>((ok) => { let s = ''; req.on('data', (c) => (s += c)); req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok({}); } }); });
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.method === 'OPTIONS') return json(res, 204, {});
+      const url = new URL(req.url ?? '/', 'http://x');
+      if (req.method === 'GET' && url.pathname === '/info') {
+        return json(res, 200, { dealer: o.dealer.publicKey.toBase58(), program: DUEL_PROGRAM_ID.toBase58(), er: erUrl, maxHouseLamports: maxHouse });
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/status/')) {
+        const id = BigInt(url.pathname.slice(8));
+        const run = runs.get(String(id));
+        return json(res, 200, { run: run && { status: run.status, message: run.message }, game: await live(id), fairness: run?.fair.public() ?? null, dealerLine: run?.watcher.line ?? null });
+      }
+      if (req.method === 'POST' && url.pathname === '/fund') {
+        const id = BigInt((await body(req)).gameId);
+        const g = await load(BASE, id);
+        if (!g || g.status !== STATUS.waiting || g.houseFunded) return json(res, 409, { error: 'game is not waiting for the house' });
+        if (!g.dealer.equals(o.dealer.publicKey)) return json(res, 403, { error: "this service is not that game's dealer" });
+        if (g.houseStake > maxHouse) return json(res, 403, { error: `house stake above the cap of ${maxHouse} lamports` });
+        if (runs.size >= maxGames) return json(res, 429, { error: 'too many games' });
+        await sendTx(BASE, [fundHouseIx(o.dealer.publicKey, id)], o.dealer);
+        return json(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && url.pathname === '/start') {
+        const id = BigInt((await body(req)).gameId);
+        if (runs.has(String(id))) return json(res, 409, { error: 'already running' });
+        const g = await load(ER, id);
+        if (!g || !g.dealer.equals(o.dealer.publicKey)) return json(res, 409, { error: 'game is not delegated to the rollup yet' });
+        if (runs.size >= maxGames) return json(res, 429, { error: 'too many games' });
+        const fair = new FairSession(`chain-${id}`, new OnChainVrf({ client: web3Client(BASE, o.dealer), programId: o.vrfProgram, payer: o.dealer.publicKey, timeoutMs: 60_000 }));
+        const watcher = new GameWatcher(o.chat, () => live(id));
+        const run: Run = { status: 'running', fair, watcher };
+        runs.set(String(id), run);
+        const timer = setInterval(() => { watcher.tick().catch(() => {}); }, 1500);
+        void fair.whenReady()
+          .then(() => runDealerBot({ base: BASE, er: ER, dealer: o.dealer, gameId: id, fair, onEvent: (e) => console.log(id, e) }))
+          .then(() => { run.status = 'done'; fair.finish(); return watcher.tick(); })
+          .catch((e) => { run.status = 'error'; run.message = String(e.message ?? e); console.error(id, e); })
+          .finally(() => clearInterval(timer));
+        return json(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && url.pathname === '/say') {
+        const b = await body(req);
+        const run = runs.get(String(BigInt(b.gameId)));
+        if (!run) return json(res, 404, { error: 'unknown game' });
+        const g = run.watcher.last;
+        const seat = g ? g.players.findIndex((p) => p.toBase58() === b.player) : -1;
+        if (seat < 0) return json(res, 403, { error: 'not a player in this game' });
+        return json(res, 200, await run.watcher.suggest(String(b.text ?? '').slice(0, 200), `p${seat}`, o.chat));
+      }
+      json(res, 404, { error: 'not found' });
+    } catch (e) { json(res, 500, { error: String((e as Error).message) }); }
+  });
+  return new Promise((resolve) => server.listen(o.port ?? 8787, () => {
+    resolve({ port: (server.address() as { port: number }).port, server, close: () => server.close() });
+  }));
+}

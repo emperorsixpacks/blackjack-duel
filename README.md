@@ -98,29 +98,25 @@ Not yet wired: the WebSocket server (Project 2) still runs its own authoritative
 
 Players' buy-ins and the dealer's house stake are escrowed in a vault PDA owned by the `bj-duel` program; payouts are computed from the final on-chain bankrolls by a permissionless `settle`. See [docs/ESCROW.md](docs/ESCROW.md) for the flow, stall handling and limits. Live checks: `scripts/e2e-er.ts` (match + settle), `scripts/e2e-cancel.ts` (refund) and `scripts/e2e-abort.ts` (stalled dealer).
 
-# Frontend (Project 7)
-
-Vanilla TypeScript + Vite in `web/` (no framework). It speaks the same WebSocket protocol as the terminal client.
+# One app, two modes (Project 7)
 
 ```
-npm run serve     # game server on ws://localhost:8080
-npm run web       # UI on http://localhost:5173  (?ws=ws://host:port to point elsewhere)
-npm run web:build # static bundle in dist-web/
+BJ_VRF_PROGRAM_ID=HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3 SOLANA_KEYPAIR=~/.config/solana/bj-devnet.json GROQ_API_KEY=... npm run serve
+npm run web        # http://localhost:5173  (#practice | #wager)
+npm run web:build  # static bundle in dist-web/
 ```
 
-Lobby (create / join by code), cards, bets, actions, turn timer, dealer line, free-text "talk to the dealer" (a suggestion you must confirm with a button), reconnect after a refresh (token in localStorage), and a fairness panel that re-verifies the whole match in the browser from the revealed secret and VRF value once the match ends.
+`npm run serve` starts the WebSocket table (:8080) and, when `BJ_VRF_PROGRAM_ID` and `SOLANA_KEYPAIR` are set, the on-chain dealer service (:8787). The page has two tabs that share one look, one AI dealer and one fairness panel:
 
-Not built: wallet connection and on-chain wagering in the UI. Escrow (Project 6) works from scripts against devnet, but the WebSocket table still plays with in-game chips, so the UI does not move money. Wiring them together (a server-side dealer bot driving the rollup, wallet adapter in the page) is the main remaining work.
+- **Practice**: two players, free chips, no wallet. Server-authoritative table (Projects 1-4). Provably fair deck, re-verified in the browser at the end.
+- **Wager**: wallet-signed escrow and play on a MagicBlock rollup (Projects 5-6). Create/join with a wallet, a throwaway session key plays bets and actions (2 wallet popups per match), the vault pays out at the end. The same Groq dealer comments on the on-chain game (`src/chain/watcher.ts`, read-only: it only sees a spectator view built from public chain state) and the same "talk to the dealer" box works (suggestions need a button press).
 
-# On-chain play with wallets (joins Projects 5-7)
+Without a VRF program configured, only Practice is live and it uses the DEV-ONLY `MockVrf`.
 
-```
-BJ_VRF_PROGRAM_ID=HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3 SOLANA_KEYPAIR=~/.config/solana/bj-devnet.json npm run dealer-service   # :8787
-npm run web      # open http://localhost:5173/duel.html with a Solana wallet set to devnet
-```
+## On-chain pieces
 
 - `src/chain/dealer-bot.ts` runs one game's dealer end to end: VRF-derived deck, commit/reveal, stand for stalled players, abort stalls, `end_game`, `settle`.
-- `scripts/dealer-service.ts` is a small HTTP wrapper (`/info`, `/fund`, `/start`, `/status/:id`) with a cap on the house stake per game and a cap on concurrent games.
-- `web/duel.html` is the wallet UI: create/join, start (delegate), then bet and act, each a transaction your wallet signs. Payout comes from the vault.
-- Live checks on devnet: `scripts/e2e-bot.ts` (bot), `scripts/e2e-service.ts` (HTTP service, secret revealed at the end). I also drove `duel.html` in a browser with a mock wallet against a scripted opponent through a full 5-round match to settlement.
-- Bets and actions use a session key authorised in the create/join transaction, so a full match needs 2 wallet popups (create or join, and start). Not tested: a real wallet extension (Phantom), mobile, other browsers.
+- `src/chain/service.ts` is the HTTP wrapper (`/info`, `/fund`, `/start`, `/status/:id`, `/say`) with caps on house stake and concurrent games; `scripts/dealer-service.ts` runs it standalone.
+- Live checks on devnet: `scripts/e2e-bot.ts` (bot; `SESSION=1` plays with session keys; also asserts the hole card never appears in the account while players act), `scripts/e2e-service.ts` (HTTP service), `scripts/e2e-er.ts` (match + settle, replayed against the TS engine), `scripts/e2e-cancel.ts`, `scripts/e2e-abort.ts`. The unified page was driven in a browser with a mock wallet through a full Practice match and a full Wager match, including the AI dealer and the fairness check.
+- **The dealer's hole card is not stored on-chain until it is needed** (the peek on an ace/ten, or when the players are done). Before this change a player could read it from the account.
+- Not tested: a real wallet extension (Phantom), mobile, other browsers.
