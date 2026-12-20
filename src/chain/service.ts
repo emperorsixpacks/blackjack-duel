@@ -20,6 +20,10 @@ export interface ChainServiceOptions {
   /** Largest house stake (lamports) the service will put up for one game. */
   maxHouseLamports?: bigint;
   maxGames?: number;
+  /** Attach to an existing HTTP server (shared port) instead of listening on `port`. */
+  server?: Server;
+  /** Requests per hour one client IP may make to /fund and /start. Default 6. */
+  perIpPerHour?: number;
 }
 
 interface Run { status: 'running' | 'done' | 'error'; fair: FairSession | null; watcher: GameWatcher; message?: string }
@@ -34,8 +38,26 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
   const erUrl = o.erUrl ?? TEE_URL;
   const isTee = erUrl.includes('tee');
   let erConn: Connection | null = null;
-  /** The dealer's own authenticated connection (TEE) or the plain public one. */
-  const er = async () => (erConn ??= isTee ? await teeConnection(erUrl, o.dealer) : new Connection(erUrl, { commitment: 'confirmed', wsEndpoint: erUrl.replace('https', 'wss') }));
+  let erConnAt = 0;
+  const TOKEN_REFRESH_MS = 7 * 24 * 3600 * 1000; // TEE tokens last 30 days; renew well before that
+  /** The dealer's own authenticated connection (TEE) or the plain public one. Games already running keep the one they started with. */
+  const er = async () => {
+    if (!erConn || (isTee && Date.now() - erConnAt > TOKEN_REFRESH_MS)) {
+      erConn = isTee ? await teeConnection(erUrl, o.dealer) : new Connection(erUrl, { commitment: 'confirmed', wsEndpoint: erUrl.replace('https', 'wss') });
+      erConnAt = Date.now();
+    }
+    return erConn;
+  };
+  // Cheap abuse guard: the dealer wallet pays for every game it funds and starts.
+  const hits = new Map<string, number[]>();
+  const limited = (req: IncomingMessage, per = o.perIpPerHour ?? 6): boolean => {
+    const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '?').split(',')[0]!.trim();
+    const now = Date.now();
+    const recent = (hits.get(ip) ?? []).filter((t) => now - t < 3600_000);
+    if (recent.length >= per) { hits.set(ip, recent); return true; }
+    recent.push(now); hits.set(ip, recent);
+    return false;
+  };
   const maxHouse = o.maxHouseLamports ?? 50_000_000n;
   const maxGames = o.maxGames ?? 10;
   const runs = new Map<string, Run>();
@@ -49,15 +71,16 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
     return load(await er(), id);
   };
   const json = (res: ServerResponse, code: number, body: unknown) => {
-    res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' });
+    res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': process.env.ALLOWED_ORIGIN ?? '*', 'access-control-allow-headers': 'content-type' });
     res.end(JSON.stringify(body, (_, v) => (typeof v === 'bigint' ? v.toString() : v)));
   };
   const body = (req: IncomingMessage) => new Promise<any>((ok) => { let s = ''; req.on('data', (c) => (s += c)); req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok({}); } }); });
 
-  const server = createServer(async (req, res) => {
+  const handler = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       if (req.method === 'OPTIONS') return json(res, 204, {});
       const url = new URL(req.url ?? '/', 'http://x');
+      if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
       if (req.method === 'GET' && url.pathname === '/info') {
         return json(res, 200, { dealer: o.dealer.publicKey.toBase58(), program: DUEL_PROGRAM_ID.toBase58(), er: erUrl, privateDeal: isTee, maxHouseLamports: maxHouse });
       }
@@ -65,6 +88,9 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
         const id = BigInt(url.pathname.slice(8));
         const run = runs.get(String(id));
         return json(res, 200, { run: run && { status: run.status, message: run.message }, game: await live(id), fairness: run ? (run.fair ? run.fair.public() : { mode: 'tee' }) : null, dealerLine: run?.watcher.line ?? null });
+      }
+      if (req.method === 'POST' && (url.pathname === '/fund' || url.pathname === '/start') && limited(req)) {
+        return json(res, 429, { error: 'too many games from this address, try again later' });
       }
       if (req.method === 'POST' && url.pathname === '/fund') {
         const id = BigInt((await body(req)).gameId);
@@ -111,7 +137,12 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
       }
       json(res, 404, { error: 'not found' });
     } catch (e) { json(res, 500, { error: String((e as Error).message) }); }
-  });
+  };
+  if (o.server) {
+    o.server.on('request', handler);
+    return Promise.resolve({ port: (o.server.address() as { port: number } | null)?.port ?? 0, server: o.server, close: () => o.server!.off('request', handler) });
+  }
+  const server = createServer(handler);
   return new Promise((resolve) => server.listen(o.port ?? 8787, () => {
     resolve({ port: (server.address() as { port: number }).port, server, close: () => server.close() });
   }));

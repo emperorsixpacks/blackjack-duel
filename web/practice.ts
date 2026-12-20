@@ -6,7 +6,7 @@ import type { ClientMessage, Intent, ServerMessage, TableView } from '../src/ser
 export function mount(root: HTMLElement): () => void {
   let alive = true;
 
-  const WS_URL = new URLSearchParams(location.search).get('ws') ?? `ws://${location.hostname || 'localhost'}:8080`;
+  const WS_URL = new URLSearchParams(location.search).get('ws') ?? (import.meta.env.VITE_WS_URL as string | undefined) ?? `ws://${location.hostname || 'localhost'}:8080`;
   const SAVE = 'bjduel/session';
 
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);

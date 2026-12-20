@@ -106,7 +106,7 @@ npm run web        # http://localhost:5173  (#practice | #wager)
 npm run web:build  # static bundle in dist-web/
 ```
 
-`npm run serve` starts the WebSocket table (:8080) and, when `BJ_VRF_PROGRAM_ID` and `SOLANA_KEYPAIR` are set, the on-chain dealer service (:8787). The page has two tabs that share one look, one AI dealer and one fairness panel:
+`npm run serve` starts the WebSocket table and, when `BJ_VRF_PROGRAM_ID` and a dealer key (`SOLANA_KEYPAIR` path or `SOLANA_KEYPAIR_JSON`) are set, the on-chain dealer service, both on one port (`PORT`, default 8080). The page has two tabs that share one look, one AI dealer and one fairness panel:
 
 - **Practice**: two players, free chips, no wallet. Server-authoritative table (Projects 1-4). Provably fair deck, re-verified in the browser at the end.
 - **Wager**: wallet-signed escrow and play on a MagicBlock rollup (Projects 5-6). Create/join with a wallet, a throwaway session key plays bets and actions (2 wallet popups per match), the vault pays out at the end. The same Groq dealer comments on the on-chain game (`src/chain/watcher.ts`, read-only: it only sees a spectator view built from public chain state) and the same "talk to the dealer" box works (suggestions need a button press).
@@ -120,3 +120,14 @@ Without a VRF program configured, only Practice is live and it uses the DEV-ONLY
 - Live checks on devnet: `scripts/e2e-bot.ts` (bot; `SESSION=1` plays with session keys; also asserts the hole card never appears in the account while players act), `scripts/e2e-service.ts` (HTTP service), `scripts/e2e-er.ts` (match + settle, replayed against the TS engine), `scripts/e2e-cancel.ts`, `scripts/e2e-abort.ts`. The unified page was driven in a browser with a mock wallet through a full Practice match and a full Wager match, including the AI dealer and the fairness check.
 - **The dealer's hole card is not stored on-chain until it is needed** (the peek on an ace/ten, or when the players are done). Before this change a player could read it from the account.
 - Not tested: a real wallet extension (Phantom), mobile, other browsers.
+
+## Deploying (devnet demo)
+
+Server on Render (`render.yaml`), web on Vercel (`vercel.json`). See `.env.example` for every variable.
+
+1. Make a **new devnet-only keypair** for the dealer (`solana-keygen new --no-bip39-passphrase -o dealer.json`), airdrop/transfer a few devnet SOL, and paste the JSON array into Render's `SOLANA_KEYPAIR_JSON` secret.
+2. Deploy `render.yaml` (paid instance: it must not sleep). Set `GROQ_API_KEY` (a rotated key) and `ALLOWED_ORIGIN` to the Vercel URL.
+3. On Vercel set `VITE_WS_URL=wss://<render-host>`, `VITE_SERVICE_URL=https://<render-host>`, and `VITE_REOWN_PROJECT_ID` (create a project at dashboard.reown.com and add the Vercel domain to its allowed list).
+4. Open the site, connect a devnet wallet, create a game.
+
+Limits to know: devnet only, unaudited; the service funds the house stake from the dealer wallet (capped per game, 6 funded games per IP per hour, 10 concurrent); a restart mid-game stalls it and slashes the dealer's stake; TEE attestation is not verified yet.

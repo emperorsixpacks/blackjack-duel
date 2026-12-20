@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Card } from '../cards.js';
 import type { ActionType } from '../round.js';
@@ -15,6 +16,8 @@ import { Table, TableError, type TableOptions } from './table.js';
 
 export interface ServerOptions {
   port?: number;
+  /** Attach to an existing HTTP server (one port for the whole app) instead of listening on `port`. */
+  server?: HttpServer;
   newDeck?: () => readonly Card[];
   /** Source of VRF randomness for provably fair decks. Defaults to the DEV-ONLY MockVrf; `null` disables fairness and uses `newDeck`. */
   randomness?: RandomnessSource | null;
@@ -48,8 +51,8 @@ export async function startServer(opts: ServerOptions = {}) {
   const randomness = opts.randomness === undefined ? new MockVrf() : opts.randomness;
   const chat = opts.chat === undefined ? groqFromEnv() : opts.chat;
   const tables = new Map<string, Table>();
-  const wss = new WebSocketServer({ port: opts.port ?? 8080 });
-  await new Promise<void>((resolve) => wss.once('listening', resolve));
+  const wss = opts.server ? new WebSocketServer({ server: opts.server }) : new WebSocketServer({ port: opts.port ?? 8080 });
+  if (!opts.server) await new Promise<void>((resolve) => wss.once('listening', resolve));
 
   const newCode = () => {
     for (;;) {
@@ -118,7 +121,7 @@ export async function startServer(opts: ServerOptions = {}) {
     ws.on('close', () => bound?.table.detach(bound.playerId, send));
   });
 
-  const port = (wss.address() as { port: number }).port;
+  const port = opts.server ? 0 : (wss.address() as { port: number }).port;
   return {
     port,
     close: () => new Promise<void>((resolve) => {

@@ -20,7 +20,7 @@ const card = (c: number) => { const s = Math.floor(c / 13), red = s === 1 || s =
 /** On-chain mode: wallet-signed escrow and play on a MagicBlock rollup, with the AI dealer from the dealer service. */
 export function mount(root: HTMLElement): () => void {
   const q = new URLSearchParams(location.search);
-  const SERVICE = q.get('service') ?? `http://${location.hostname || 'localhost'}:8787`;
+  const SERVICE = q.get('service') ?? (import.meta.env.VITE_SERVICE_URL as string | undefined) ?? `http://${location.hostname || 'localhost'}:8080`;
   const BASE = new Connection(q.get('base') ?? 'https://api.devnet.solana.com', 'confirmed');
   const ER_URL = q.get('er') ?? TEE_URL;
   /** TEE rollup: every call needs a token. The throwaway session key signs for it, so there is no wallet popup. */

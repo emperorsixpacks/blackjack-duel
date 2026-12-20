@@ -1,0 +1,22 @@
+# Render Blueprint: the game server (WebSocket table + on-chain dealer service) on ONE port.
+# Use a paid instance: a sleeping or restarting service drops the dealer bot of every game in progress,
+# and a game whose dealer stops moving ends with the dealer's house stake slashed.
+services:
+  - type: web
+    name: blackjack-duel-server
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm run serve
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: BJ_VRF_PROGRAM_ID
+        value: HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3
+      - key: SOLANA_KEYPAIR_JSON   # the dealer's DEVNET-ONLY key, as a JSON byte array. Fund it with devnet SOL.
+        sync: false
+      - key: GROQ_API_KEY          # the rotated key; leave empty to run without the AI dealer
+        sync: false
+      - key: ALLOWED_ORIGIN        # your Vercel URL, e.g. https://blackjack-duel.vercel.app
+        sync: false

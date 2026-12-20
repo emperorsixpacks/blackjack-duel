@@ -1,34 +1,43 @@
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { OnChainVrf, web3Client } from '../src/chain/index.js';
 import { startChainService } from '../src/chain/service.js';
 import { groqFromEnv } from '../src/dealer/groq.js';
 import { startServer } from '../src/server/index.js';
 
-// Real VRF when configured, otherwise the DEV-ONLY mock (decks are then NOT provably fair).
-//   BJ_VRF_PROGRAM_ID=<deployed program>  SOLANA_KEYPAIR=~/.config/solana/id.json  [SOLANA_RPC=https://api.devnet.solana.com]
+// One process, one port (Render gives a single PORT): WebSocket table (Practice) + HTTP dealer service (Wager).
+// Env:
+//   PORT                          listen port (default 8080)
+//   SOLANA_KEYPAIR_JSON | SOLANA_KEYPAIR   the dealer key as a JSON byte array, or a path to that file (devnet-only key!)
+//   BJ_VRF_PROGRAM_ID             deployed VRF binding program (without it: DEV-ONLY mock randomness, Wager tab off)
+//   SOLANA_RPC                    base-layer RPC (default devnet)
+//   GROQ_API_KEY                  optional, enables the AI dealer
+//   ALLOWED_ORIGIN                optional, restrict browser access (default *)
+function loadKey(): Keypair | null {
+  const raw = process.env.SOLANA_KEYPAIR_JSON ?? (process.env.SOLANA_KEYPAIR && readFileSync(process.env.SOLANA_KEYPAIR.replace(/^~/, process.env.HOME ?? ''), 'utf8'));
+  return raw ? Keypair.fromSecretKey(Uint8Array.from(JSON.parse(raw))) : null;
+}
 const programId = process.env.BJ_VRF_PROGRAM_ID;
+const dealer = loadKey();
 let randomness;
 if (programId) {
-  const path = process.env.SOLANA_KEYPAIR;
-  if (!path) throw new Error('SOLANA_KEYPAIR is required with BJ_VRF_PROGRAM_ID');
-  const payer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path.replace(/^~/, process.env.HOME ?? ''), 'utf8'))));
+  if (!dealer) throw new Error('SOLANA_KEYPAIR_JSON (or SOLANA_KEYPAIR) is required with BJ_VRF_PROGRAM_ID');
   const connection = new Connection(process.env.SOLANA_RPC ?? 'https://api.devnet.solana.com', 'confirmed');
-  randomness = new OnChainVrf({ client: web3Client(connection, payer), programId: new PublicKey(programId), payer: payer.publicKey });
+  randomness = new OnChainVrf({ client: web3Client(connection, dealer), programId: new PublicKey(programId), payer: dealer.publicKey });
   console.log(`Using MagicBlock VRF via program ${programId}`);
 } else {
   console.warn('WARNING: no BJ_VRF_PROGRAM_ID set - using MockVrf; decks are not provably fair.');
 }
 
-const { port } = await startServer({ port: Number(process.env.PORT ?? 8080), randomness });
-console.log(`Blackjack duel server listening on ws://localhost:${port}`);
-
-// One process, both modes: with a VRF program and a dealer key configured, the on-chain dealer service runs too
-// (the wallet/wager tab of the web app talks to it).
-if (programId) {
-  const dealer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.SOLANA_KEYPAIR!.replace(/^~/, process.env.HOME ?? ''), 'utf8'))));
-  const svc = await startChainService({ dealer, vrfProgram: new PublicKey(programId), chat: groqFromEnv(), port: Number(process.env.CHAIN_PORT ?? 8787) });
-  console.log(`On-chain dealer service for ${dealer.publicKey.toBase58()} on http://localhost:${svc.port}`);
+const port = Number(process.env.PORT ?? 8080);
+const http = createServer();
+await startServer({ server: http, randomness });
+if (programId && dealer) {
+  await startChainService({ dealer, vrfProgram: new PublicKey(programId), chat: groqFromEnv(), server: http });
+  console.log(`On-chain dealer service for ${dealer.publicKey.toBase58()}`);
 } else {
-  console.warn('On-chain play is off (set BJ_VRF_PROGRAM_ID and SOLANA_KEYPAIR to enable the Wager tab).');
+  console.warn('On-chain play is off (set BJ_VRF_PROGRAM_ID and the dealer key to enable the Wager tab).');
 }
+await new Promise<void>((r) => http.listen(port, r));
+console.log(`Blackjack Duel listening on :${port} (WebSocket table + HTTP dealer service)`);
