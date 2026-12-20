@@ -127,7 +127,7 @@ Server on Render (`render.yaml`), web on Vercel (`vercel.json`). See `.env.examp
 
 1. Make a **new devnet-only keypair** for the dealer (`solana-keygen new --no-bip39-passphrase -o dealer.json`), airdrop/transfer a few devnet SOL, and paste the JSON array into Render's `SOLANA_KEYPAIR_JSON` secret.
 2. Deploy `render.yaml` (paid instance: it must not sleep). Set `GROQ_API_KEY` (a rotated key) and `ALLOWED_ORIGIN` to the Vercel URL.
-3. On Vercel set `VITE_WS_URL=wss://<render-host>`, `VITE_SERVICE_URL=https://<render-host>`, and `VITE_REOWN_PROJECT_ID` (create a project at dashboard.reown.com and add the Vercel domain to its allowed list).
+3. On Vercel set `VITE_WS_URL=wss://<render-host>`, `VITE_SERVICE_URL=https://<render-host>`, and `VITE_WC_PROJECT_ID` (create a project at dashboard.reown.com and add the Vercel domain to its allowed list).
 4. Open the site, connect a devnet wallet, create a game.
 
 Limits to know: devnet only, unaudited; the service funds the house stake from the dealer wallet (capped per game, 6 funded games per IP per hour, 10 concurrent); a restart mid-game stalls it and slashes the dealer's stake; TEE attestation is not verified yet.

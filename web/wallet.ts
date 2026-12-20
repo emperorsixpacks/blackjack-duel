@@ -9,7 +9,7 @@ import { PublicKey, type Transaction } from '@solana/web3.js';
 export interface Wallet { publicKey: PublicKey; signTransaction(tx: Transaction): Promise<Transaction> }
 
 // The default id only works on localhost. Set VITE_REOWN_PROJECT_ID (dashboard.reown.com) and add your domain there for deployment.
-const projectId = (import.meta.env.VITE_REOWN_PROJECT_ID as string | undefined) ?? 'b56e18d47c72ab683b10814fe9495694';
+const projectId = ((import.meta.env.VITE_WC_PROJECT_ID ?? import.meta.env.VITE_REOWN_PROJECT_ID) as string | undefined) ?? 'b56e18d47c72ab683b10814fe9495694';
 
 // (the cast hides a viem type-version mismatch between AppKit's own dependencies; it is the same object)
 const solanaDevnet = devnet as unknown as AppKitNetwork;
