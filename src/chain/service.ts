@@ -3,6 +3,8 @@ import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import type { ChatFn } from '../dealer/groq.js';
 import { FairSession } from '../fair/session.js';
 import { runDealerBot, sendTx } from './dealer-bot.js';
+import { startPrivateDeal } from './private-deal.js';
+import { teeConnection, TEE_URL } from './tee.js';
 import { decodeGame, DUEL_PROGRAM_ID, fundHouseIx, gamePda, STATUS, type GameState } from './duel.js';
 import { OnChainVrf, web3Client } from './onchain-vrf.js';
 import { GameWatcher } from './watcher.js';
@@ -13,13 +15,14 @@ export interface ChainServiceOptions {
   chat: ChatFn | null;
   port?: number;
   baseUrl?: string;
+  /** Rollup endpoint. Default: the MagicBlock TEE validator, where games deal from a private seed. */
   erUrl?: string;
   /** Largest house stake (lamports) the service will put up for one game. */
   maxHouseLamports?: bigint;
   maxGames?: number;
 }
 
-interface Run { status: 'running' | 'done' | 'error'; fair: FairSession; watcher: GameWatcher; message?: string }
+interface Run { status: 'running' | 'done' | 'error'; fair: FairSession | null; watcher: GameWatcher; message?: string }
 
 /**
  * HTTP side of on-chain play. Players create/join/delegate with their own wallets; this service is the game's
@@ -28,8 +31,11 @@ interface Run { status: 'running' | 'done' | 'error'; fair: FairSession; watcher
  */
 export function startChainService(o: ChainServiceOptions): Promise<{ port: number; server: Server; close: () => void }> {
   const BASE = new Connection(o.baseUrl ?? 'https://api.devnet.solana.com', 'confirmed');
-  const erUrl = o.erUrl ?? 'https://devnet.magicblock.app';
-  const ER = new Connection(erUrl, { commitment: 'confirmed', wsEndpoint: erUrl.replace('https', 'wss') });
+  const erUrl = o.erUrl ?? TEE_URL;
+  const isTee = erUrl.includes('tee');
+  let erConn: Connection | null = null;
+  /** The dealer's own authenticated connection (TEE) or the plain public one. */
+  const er = async () => (erConn ??= isTee ? await teeConnection(erUrl, o.dealer) : new Connection(erUrl, { commitment: 'confirmed', wsEndpoint: erUrl.replace('https', 'wss') }));
   const maxHouse = o.maxHouseLamports ?? 50_000_000n;
   const maxGames = o.maxGames ?? 10;
   const runs = new Map<string, Run>();
@@ -40,7 +46,7 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
     const b = await BASE.getAccountInfo(gamePda(id), 'confirmed');
     if (!b) return null;
     if (b.owner.equals(DUEL_PROGRAM_ID)) return decodeGame(b.data);
-    return load(ER, id);
+    return load(await er(), id);
   };
   const json = (res: ServerResponse, code: number, body: unknown) => {
     res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' });
@@ -53,12 +59,12 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
       if (req.method === 'OPTIONS') return json(res, 204, {});
       const url = new URL(req.url ?? '/', 'http://x');
       if (req.method === 'GET' && url.pathname === '/info') {
-        return json(res, 200, { dealer: o.dealer.publicKey.toBase58(), program: DUEL_PROGRAM_ID.toBase58(), er: erUrl, maxHouseLamports: maxHouse });
+        return json(res, 200, { dealer: o.dealer.publicKey.toBase58(), program: DUEL_PROGRAM_ID.toBase58(), er: erUrl, privateDeal: isTee, maxHouseLamports: maxHouse });
       }
       if (req.method === 'GET' && url.pathname.startsWith('/status/')) {
         const id = BigInt(url.pathname.slice(8));
         const run = runs.get(String(id));
-        return json(res, 200, { run: run && { status: run.status, message: run.message }, game: await live(id), fairness: run?.fair.public() ?? null, dealerLine: run?.watcher.line ?? null });
+        return json(res, 200, { run: run && { status: run.status, message: run.message }, game: await live(id), fairness: run ? (run.fair ? run.fair.public() : { mode: 'tee' }) : null, dealerLine: run?.watcher.line ?? null });
       }
       if (req.method === 'POST' && url.pathname === '/fund') {
         const id = BigInt((await body(req)).gameId);
@@ -73,17 +79,23 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
       if (req.method === 'POST' && url.pathname === '/start') {
         const id = BigInt((await body(req)).gameId);
         if (runs.has(String(id))) return json(res, 409, { error: 'already running' });
+        const ER = await er();
         const g = await load(ER, id);
         if (!g || !g.dealer.equals(o.dealer.publicKey)) return json(res, 409, { error: 'game is not delegated to the rollup yet' });
         if (runs.size >= maxGames) return json(res, 429, { error: 'too many games' });
-        const fair = new FairSession(`chain-${id}`, new OnChainVrf({ client: web3Client(BASE, o.dealer), programId: o.vrfProgram, payer: o.dealer.publicKey, timeoutMs: 60_000 }));
+        const fair = g.privateDeal ? null : new FairSession(`chain-${id}`, new OnChainVrf({ client: web3Client(BASE, o.dealer), programId: o.vrfProgram, payer: o.dealer.publicKey, timeoutMs: 60_000 }));
         const watcher = new GameWatcher(o.chat, () => live(id));
         const run: Run = { status: 'running', fair, watcher };
         runs.set(String(id), run);
         const timer = setInterval(() => { watcher.tick().catch(() => {}); }, 1500);
-        void fair.whenReady()
-          .then(() => runDealerBot({ base: BASE, er: ER, dealer: o.dealer, gameId: id, fair, onEvent: (e) => console.log(id, e) }))
-          .then(() => { run.status = 'done'; fair.finish(); return watcher.tick(); })
+        const setup = fair ? fair.whenReady() : (async () => {
+          // private deal: seed account delegated, made private, then the VRF seed requested. The service never sees the seed.
+          const ident = (await (await fetch(erUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}' })).json() as { result: { identity: string } }).result.identity;
+          await startPrivateDeal({ base: BASE, er: ER, payer: o.dealer, gameId: id, validator: new PublicKey(ident) });
+        })();
+        void setup
+          .then(() => runDealerBot({ base: BASE, er: ER, dealer: o.dealer, gameId: id, fair: fair ?? undefined, onEvent: (e) => console.log(id, e) }))
+          .then(() => { run.status = 'done'; fair?.finish(); return watcher.tick(); })
           .catch((e) => { run.status = 'error'; run.message = String(e.message ?? e); console.error(id, e); })
           .finally(() => clearInterval(timer));
         return json(res, 200, { ok: true });

@@ -73,6 +73,10 @@
         {
           "name": "house_stake",
           "type": "u64"
+        },
+        {
+          "name": "private_deal",
+          "type": "bool"
         }
       ]
     },
@@ -528,6 +532,295 @@
       "args": []
     },
     {
+      "name": "init_deal",
+      "docs": [
+        "Base layer. Creates the private seed account for a game created with `private_deal`."
+      ],
+      "discriminator": [
+        52,
+        161,
+        96,
+        53,
+        123,
+        87,
+        194,
+        64
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game"
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "_game_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "delegate_deal",
+      "docs": [
+        "Base layer. Hands the seed account to the same rollup validator as the game."
+      ],
+      "discriminator": [
+        209,
+        218,
+        229,
+        28,
+        4,
+        73,
+        100,
+        87
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "signer": true
+        },
+        {
+          "name": "buffer_pda",
+          "writable": true
+        },
+        {
+          "name": "delegation_record_pda",
+          "writable": true
+        },
+        {
+          "name": "delegation_metadata_pda",
+          "writable": true
+        },
+        {
+          "name": "pda",
+          "writable": true
+        },
+        {
+          "name": "owner_program"
+        },
+        {
+          "name": "delegation_program"
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "game_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "make_private",
+      "docs": [
+        "Rollup. Makes the seed account unreadable to every wallet (private, no members). Must happen before the",
+        "seed is requested, so there is never a moment when it can be read."
+      ],
+      "discriminator": [
+        24,
+        194,
+        92,
+        182,
+        123,
+        211,
+        83,
+        22
+      ],
+      "accounts": [
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "permission",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "magic_program"
+        },
+        {
+          "name": "permission_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "game_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "request_seed",
+      "docs": [
+        "Rollup. Asks the oracle for the seed. Refused until the account is private, so a player cannot trigger",
+        "delivery early and read the seed in the gap."
+      ],
+      "discriminator": [
+        162,
+        96,
+        174,
+        50,
+        178,
+        77,
+        115,
+        152
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "permission"
+        },
+        {
+          "name": "oracle_queue",
+          "writable": true
+        },
+        {
+          "name": "program_identity"
+        },
+        {
+          "name": "vrf_program"
+        },
+        {
+          "name": "slot_hashes"
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "game_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "callback",
+      "docs": [
+        "Called by the VRF oracle only (the macro checks its identity)."
+      ],
+      "discriminator": [
+        245,
+        250,
+        10,
+        62,
+        218,
+        252,
+        239,
+        91
+      ],
+      "accounts": [
+        {
+          "name": "vrf_program_identity",
+          "docs": [
+            "Scoped VRF identity PDA, bound to this program. Its presence as a signer proves",
+            "the callback was issued by the VRF program for this program."
+          ],
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "randomness",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "start_round",
+      "docs": [
+        "Rollup. Anyone may start a round once both bets are in."
+      ],
+      "discriminator": [
+        144,
+        144,
+        43,
+        7,
+        193,
+        42,
+        217,
+        215
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "deal"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "deal_card",
+      "docs": [
+        "Rollup. Anyone may deal the next card the rules ask for; the program derives it from the private seed."
+      ],
+      "discriminator": [
+        159,
+        101,
+        100,
+        32,
+        208,
+        201,
+        70,
+        116
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "deal"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "end_game",
       "docs": [
         "Rollup. Once the game is finished, commits the final state to Solana and returns the account."
@@ -602,6 +895,19 @@
   ],
   "accounts": [
     {
+      "name": "bj_duel::DealSeed",
+      "discriminator": [
+        191,
+        113,
+        79,
+        39,
+        148,
+        30,
+        43,
+        141
+      ]
+    },
+    {
       "name": "bj_duel::game::Game",
       "discriminator": [
         27,
@@ -616,6 +922,35 @@
     }
   ],
   "types": [
+    {
+      "name": "bj_duel::DealSeed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "seed",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "requested",
+            "type": "bool"
+          },
+          {
+            "name": "ready",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
     {
       "name": "bj_duel::game::Game",
       "serialization": "bytemuck",
@@ -769,11 +1104,18 @@
             "type": "u8"
           },
           {
+            "name": "private_deal",
+            "docs": [
+              "1 = cards are derived inside the program from a private VRF seed; the dealer never sees the deck."
+            ],
+            "type": "u8"
+          },
+          {
             "name": "_pad",
             "type": {
               "array": [
                 "u8",
-                6
+                5
               ]
             }
           }
@@ -856,6 +1198,21 @@
       "code": 6014,
       "name": "WrongAccount",
       "msg": "Account does not match the game"
+    },
+    {
+      "code": 6015,
+      "name": "SeedNotReady",
+      "msg": "The private seed is not ready yet"
+    },
+    {
+      "code": 6016,
+      "name": "DealNotPrivate",
+      "msg": "The deal account is not private yet"
+    },
+    {
+      "code": 6017,
+      "name": "NotPrivateGame",
+      "msg": "This game does not use private dealing"
     }
   ]
 }

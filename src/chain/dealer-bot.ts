@@ -9,8 +9,8 @@ export interface DealerBotOptions {
   /** The game's dealer key. It can only commit/reveal, stand for stalled players, abort, end and settle. */
   dealer: Keypair;
   gameId: bigint;
-  /** Source of the round decks and salts (the same session that produced the VRF-derived decks). */
-  fair: FairSession;
+  /** Source of the round decks and salts. Not needed for private-deal games: the dealer holds no secret there. */
+  fair?: FairSession;
   pollMs?: number;
   onEvent?: (e: string, g?: GameState) => void;
   signal?: AbortSignal;
@@ -47,12 +47,14 @@ export async function runDealerBot(o: DealerBotOptions): Promise<GameState> {
     return a ? decodeGame(a.data) : null;
   };
   let lastRounds = -1;
+  let privateDeal = false;
   for (;;) {
     if (o.signal?.aborted) throw new Error('dealer bot stopped');
     const g = await readEr();
     if (!g) { await sleep(poll); continue; }
     if (g.roundsPlayed !== lastRounds) { lastRounds = g.roundsPlayed; ev(`round ${g.roundsPlayed}`, g); }
     const now = Math.floor(Date.now() / 1000);
+    privateDeal = g.privateDeal;
     if (g.status === STATUS.finished) break;
     let ix: TransactionInstruction | null = null;
     if (g.status === STATUS.waiting) { await sleep(poll); continue; }
@@ -64,7 +66,7 @@ export async function runDealerBot(o: DealerBotOptions): Promise<GameState> {
     } else await sleep(poll);
   }
 
-  await sendTx(o.er, [endGameIx(o.dealer.publicKey, o.gameId)], o.dealer);
+  await sendTx(o.er, [endGameIx(o.dealer.publicKey, o.gameId, privateDeal)], o.dealer);
   ev('committing and undelegating');
   let final: GameState | null = null;
   for (let i = 0; i < 90 && !final; i++) {

@@ -92,6 +92,23 @@ pub fn verify_merkle(root: &[u8; 32], leaf: [u8; 32], index: usize, proof: &[[u8
     &h == root
 }
 
+/// The round's deck, derived from the private seed: a Fisher–Yates shuffle driven by SHA-256.
+/// `base = sha256("bjduel/deck/v1" ‖ seed ‖ game_id u64 LE ‖ round u16 LE)`; for i = 51 down to 1,
+/// `j = u64_le(sha256(base ‖ i)[0..8]) % (i + 1)` and cards i and j swap. Cards are 0..51 in the engine's encoding.
+pub fn private_deck(seed: &[u8; 32], game_id: u64, round: u16) -> [u8; DECK] {
+    let base = hashv(&[b"bjduel/deck/v1".as_slice(), seed, &game_id.to_le_bytes(), &round.to_le_bytes()]).to_bytes();
+    let mut deck = [0u8; DECK];
+    for (i, c) in deck.iter_mut().enumerate() {
+        *c = i as u8;
+    }
+    for i in (1..DECK).rev() {
+        let h = hashv(&[base.as_slice(), &[i as u8]]).to_bytes();
+        let j = (u64::from_le_bytes(h[..8].try_into().unwrap()) % (i as u64 + 1)) as usize;
+        deck.swap(i, j);
+    }
+    deck
+}
+
 #[account(zero_copy)]
 pub struct Game {
     pub players: [Pubkey; PLAYERS],
@@ -121,7 +138,9 @@ pub struct Game {
     /// Set when the game was aborted while the dealer owed a move: the house stake is slashed.
     pub dealer_stalled: u8,
     pub bump: u8,
-    pub _pad: [u8; 6],
+    /// 1 = cards are derived inside the program from a private VRF seed; the dealer never sees the deck.
+    pub private_deal: u8,
+    pub _pad: [u8; 5],
 }
 
 impl Game {
@@ -171,9 +190,21 @@ impl Game {
 
     /// Dealer publishes the Merkle root of the round's per-card commitments; play starts (cards still hidden).
     pub fn commit_deck(&mut self, root: [u8; 32], now: i64) -> R<()> {
-        if self.status != AWAIT_DECK {
+        if self.status != AWAIT_DECK || self.private_deal == 1 {
             return Err(GameError::WrongStatus);
         }
+        self.begin_round(root, now)
+    }
+
+    /// Private-deal games: any caller may start the round once both bets are in (there is no deck to commit).
+    pub fn start_private_round(&mut self, now: i64) -> R<()> {
+        if self.status != AWAIT_DECK || self.private_deal == 0 {
+            return Err(GameError::WrongStatus);
+        }
+        self.begin_round([0; 32], now)
+    }
+
+    fn begin_round(&mut self, root: [u8; 32], now: i64) -> R<()> {
         self.deck_root = root;
         let chips = [self.bankrolls[0] - self.bets[0], self.bankrolls[1] - self.bets[1]];
         *self.round_mut() = Round::start(self.bets, chips)?;
@@ -185,7 +216,7 @@ impl Game {
 
     /// Dealer reveals the next card with its salt and a Merkle proof for this position.
     pub fn reveal_card(&mut self, card: u8, salt: &[u8; 32], proof: &[[u8; 32]], now: i64) -> R<()> {
-        if self.status != IN_ROUND {
+        if self.status != IN_ROUND || self.private_deal == 1 {
             return Err(GameError::WrongStatus);
         }
         if !self.round().needs_card() {
@@ -196,6 +227,23 @@ impl Game {
         if i >= DECK || !verify_merkle(&self.deck_root, leaf, i, proof) {
             return Err(GameError::BadCardProof);
         }
+        self.supply_card(card, now)
+    }
+
+    /// Private-deal games: any caller deals the next card; the program derives it from the private seed.
+    pub fn deal_private(&mut self, seed: &[u8; 32], now: i64) -> R<u8> {
+        if self.status != IN_ROUND || self.private_deal == 0 {
+            return Err(GameError::WrongStatus);
+        }
+        if !self.round().needs_card() {
+            return Err(GameError::NoCardNeeded);
+        }
+        let card = private_deck(seed, self.game_id, self.rounds_played)[self.card_index() as usize];
+        self.supply_card(card, now)?;
+        Ok(card)
+    }
+
+    fn supply_card(&mut self, card: u8, now: i64) -> R<()> {
         let hole_draw = self.round().stage == HOLE;
         self.round_mut().supply(card)?;
         // The hole card (position 5) is revealed out of order, only when needed; every other draw is in order.
@@ -592,5 +640,47 @@ mod tests {
         assert_eq!(g.bankrolls, [110, 5]);
         assert_eq!(g.status, FINISHED);
         assert_eq!(g.rounds_played, 1);
+    }
+
+    #[test]
+    fn private_deck_is_a_permutation_and_depends_on_seed_game_and_round() {
+        let d = private_deck(&[7; 32], 42, 0);
+        let mut sorted = d;
+        sorted.sort();
+        assert!(sorted.iter().enumerate().all(|(i, &c)| c as usize == i));
+        assert_eq!(d, private_deck(&[7; 32], 42, 0));
+        assert_ne!(d, private_deck(&[8; 32], 42, 0));
+        assert_ne!(d, private_deck(&[7; 32], 43, 0));
+        assert_ne!(d, private_deck(&[7; 32], 42, 1));
+        // cross-language vector, checked by test/private-deal.test.ts
+        println!("VECTOR {:?}", &d[..12]);
+    }
+
+    #[test]
+    fn private_round_plays_without_any_dealer_input() {
+        let mut g = new_game(1);
+        g.private_deal = 1;
+        let seed = [3u8; 32];
+        g.place_bet(0, 20, 0).unwrap();
+        g.place_bet(1, 20, 0).unwrap();
+        // the dealer's commit/reveal path is closed
+        assert!(g.commit_deck([1; 32], 0).is_err());
+        g.start_private_round(0).unwrap();
+        let mut dealt = 0;
+        while g.status == IN_ROUND {
+            if g.round().needs_card() {
+                let before = g.round().stage;
+                g.deal_private(&seed, 0).unwrap();
+                dealt += 1;
+                let _ = before;
+            } else {
+                let p = g.round().turn().unwrap();
+                g.act(p, STAND, 0).unwrap();
+            }
+            assert!(dealt < 100);
+        }
+        assert_eq!(g.status, FINISHED);
+        assert_eq!(g.bankrolls[0] + g.bankrolls[1] <= 200 + 40, true);
+        assert!(g.reveal_card(0, &[0; 32], &[], 0).is_err());
     }
 }

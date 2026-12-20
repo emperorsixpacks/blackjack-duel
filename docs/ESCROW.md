@@ -30,3 +30,8 @@ Payout rule when the vault is short (players won more than the house stake cover
 ## Not built
 
 No frontend wallet connection (Project 7), no SPL token stakes, no fees, no mainnet configuration or audit. Do not use with real money.
+
+## Hole card and private deal (update)
+
+- The dealer's hole card is requested only when needed (up-card A or 10 for the peek, or once the players are done), so it is never in the account while players decide.
+- Games created with `private_deal` replace `commit_deck`/`reveal_card` with `start_round`/`deal_card` (anyone may call; the program derives cards from a private TEE seed) and `end_game` also returns the seed account. See `docs/FAIRNESS.md`.

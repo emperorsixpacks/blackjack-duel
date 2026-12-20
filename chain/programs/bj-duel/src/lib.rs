@@ -7,8 +7,16 @@
 //! Cards stay hidden: the dealer publishes a hash commitment per card, then reveals them one at a time;
 //! it cannot change a card after committing (see `game::card_commitment`).
 use anchor_lang::prelude::*;
-use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral};
+use ephemeral_rollups_sdk::access_control::instructions::CreateEphemeralPermissionCpi;
+use ephemeral_rollups_sdk::access_control::structs::EphemeralMembersArgs;
+use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral, vrf, vrf_callback};
+use ephemeral_rollups_sdk::consts::PERMISSION_PROGRAM_ID;
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
+use ephemeral_rollups_sdk::vrf::{
+    consts::{program_identity_pubkey, DEFAULT_EPHEMERAL_QUEUE},
+    instructions::{create_request_randomness_ix_const, RequestRandomnessParams},
+    types::SerializableAccountMeta,
+};
 use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
 
 pub mod game;
@@ -19,6 +27,10 @@ declare_id!("5Q8gcqDsMrWMmS3KqBpL4nu7Fi8EcwFakknhneEkSh8Z");
 
 pub const GAME_SEED: &[u8] = b"game";
 pub const VAULT_SEED: &[u8] = b"vault";
+pub const DEAL_SEED: &[u8] = b"deal";
+const PROGRAM_IDENTITY: Pubkey = program_identity_pubkey(&crate::ID);
+/// Lamports the deal account keeps to pay rent for its own permission account inside the rollup.
+const DEAL_RENT_RESERVE: u64 = 10_000_000;
 
 #[error_code]
 pub enum DuelError {
@@ -52,6 +64,12 @@ pub enum DuelError {
     Overflow,
     #[msg("Account does not match the game")]
     WrongAccount,
+    #[msg("The private seed is not ready yet")]
+    SeedNotReady,
+    #[msg("The deal account is not private yet")]
+    DealNotPrivate,
+    #[msg("This game does not use private dealing")]
+    NotPrivateGame,
 }
 
 fn map(e: GameError) -> Error {
@@ -87,6 +105,7 @@ pub mod bj_duel {
         max_rounds: u16,
         lamports_per_chip: u64,
         house_stake: u64,
+        private_deal: bool,
     ) -> Result<()> {
         require!(
             min_bet >= 1 && max_bet >= min_bet && bankroll >= min_bet && max_rounds >= 1 && lamports_per_chip >= 1,
@@ -106,6 +125,7 @@ pub mod bj_duel {
         g.max_bet = max_bet;
         g.max_rounds = max_rounds;
         g.game_id = game_id;
+        g.private_deal = private_deal as u8;
         g.status = WAITING;
         g.bump = ctx.bumps.game;
         Ok(())
@@ -244,8 +264,119 @@ pub mod bj_duel {
         g.timeout_stand(now).map_err(map)
     }
 
+    // ---- private dealing (TEE) ----
+    //
+    // The deck comes from a VRF seed that lives in an account made private inside the TEE rollup: no wallet can
+    // read it, but this program can. Cards are derived in-program and only the cards the rules call for are written
+    // to the public game account. The dealer service never holds the seed or the deck.
+
+    /// Base layer. Creates the private seed account for a game created with `private_deal`.
+    pub fn init_deal(ctx: Context<InitDeal>, _game_id: u64) -> Result<()> {
+        require!(ctx.accounts.game.load()?.private_deal == 1, DuelError::NotPrivateGame);
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                Transfer { from: ctx.accounts.payer.to_account_info(), to: ctx.accounts.deal.to_account_info() },
+            ),
+            DEAL_RENT_RESERVE,
+        )?;
+        let d = &mut ctx.accounts.deal;
+        d.seed = [0; 32];
+        d.requested = false;
+        d.ready = false;
+        d.bump = ctx.bumps.deal;
+        Ok(())
+    }
+
+    /// Base layer. Hands the seed account to the same rollup validator as the game.
+    pub fn delegate_deal(ctx: Context<DelegateDeal>, game_id: u64) -> Result<()> {
+        ctx.accounts.delegate_pda(
+            &ctx.accounts.payer,
+            &[DEAL_SEED, &game_id.to_le_bytes()],
+            DelegateConfig { validator: ctx.remaining_accounts.first().map(|a| a.key()), ..Default::default() },
+        )?;
+        Ok(())
+    }
+
+    /// Rollup. Makes the seed account unreadable to every wallet (private, no members). Must happen before the
+    /// seed is requested, so there is never a moment when it can be read.
+    pub fn make_private(ctx: Context<MakePrivate>, game_id: u64) -> Result<()> {
+        let bump = ctx.accounts.deal.bump;
+        let id = game_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[DEAL_SEED, &id, &[bump]];
+        let deal = ctx.accounts.deal.to_account_info();
+        CreateEphemeralPermissionCpi {
+            permissioned_account: deal.clone(),
+            permission: ctx.accounts.permission.to_account_info(),
+            payer: deal,
+            vault: ctx.accounts.vault.to_account_info(),
+            magic_program: ctx.accounts.magic_program.to_account_info(),
+            permission_program: ctx.accounts.permission_program.to_account_info(),
+            args: EphemeralMembersArgs { is_private: true, members: vec![] },
+        }
+        .invoke_signed(&[seeds])?;
+        Ok(())
+    }
+
+    /// Rollup. Asks the oracle for the seed. Refused until the account is private, so a player cannot trigger
+    /// delivery early and read the seed in the gap.
+    pub fn request_seed(ctx: Context<RequestSeed>, game_id: u64) -> Result<()> {
+        let perm = &ctx.accounts.permission;
+        let (expected, _) =
+            Pubkey::find_program_address(&[b"permission:", ctx.accounts.deal.key().as_ref()], &PERMISSION_PROGRAM_ID.to_bytes().into());
+        require_keys_eq!(perm.key(), expected, DuelError::DealNotPrivate);
+        require!(perm.owner.to_bytes() == PERMISSION_PROGRAM_ID.to_bytes() && perm.data_len() > 0, DuelError::DealNotPrivate);
+        require!(!ctx.accounts.deal.requested, DuelError::WrongStatus);
+        ctx.accounts.deal.requested = true;
+        let ix = create_request_randomness_ix_const(
+            RequestRandomnessParams {
+                payer: ctx.accounts.payer.key(),
+                oracle_queue: ctx.accounts.oracle_queue.key(),
+                callback_program_id: ID,
+                callback_discriminator: instruction::Callback::DISCRIMINATOR.to_vec(),
+                caller_seed: [game_id.to_le_bytes(), [0; 8], [0; 8], [0; 8]].concat().try_into().unwrap(),
+                accounts_metas: Some(vec![SerializableAccountMeta {
+                    pubkey: ctx.accounts.deal.key(),
+                    is_signer: false,
+                    is_writable: true,
+                }]),
+                callback_args: None,
+            },
+            PROGRAM_IDENTITY,
+        );
+        ctx.accounts.invoke_signed_vrf(&ctx.accounts.payer.to_account_info(), &ix)?;
+        Ok(())
+    }
+
+    /// Called by the VRF oracle only (the macro checks its identity).
+    pub fn callback(ctx: Context<Callback>, randomness: [u8; 32]) -> Result<()> {
+        let d = &mut ctx.accounts.deal;
+        require!(d.requested && !d.ready, DuelError::WrongStatus);
+        d.seed = randomness;
+        d.ready = true;
+        Ok(())
+    }
+
+    /// Rollup. Anyone may start a round once both bets are in.
+    pub fn start_round(ctx: Context<Deal>) -> Result<()> {
+        require!(ctx.accounts.deal.ready, DuelError::SeedNotReady);
+        let mut g = ctx.accounts.game.load_mut()?;
+        g.start_private_round(Clock::get()?.unix_timestamp).map_err(map)
+    }
+
+    /// Rollup. Anyone may deal the next card the rules ask for; the program derives it from the private seed.
+    pub fn deal_card(ctx: Context<Deal>) -> Result<()> {
+        require!(ctx.accounts.deal.ready, DuelError::SeedNotReady);
+        let mut g = ctx.accounts.game.load_mut()?;
+        let seed = ctx.accounts.deal.seed;
+        let (round, index) = (g.rounds_played, g.card_index());
+        let card = g.deal_private(&seed, Clock::get()?.unix_timestamp).map_err(map)?;
+        msg!("deal round={} index={} card={}", round, index, card);
+        Ok(())
+    }
+
     /// Rollup. Once the game is finished, commits the final state to Solana and returns the account.
-    pub fn end_game(ctx: Context<EndGame>) -> Result<()> {
+    pub fn end_game<'info>(ctx: Context<'info, EndGame<'info>>) -> Result<()> {
         {
             let g = ctx.accounts.game.load()?;
             require!(g.status == FINISHED, DuelError::WrongStatus);
@@ -254,12 +385,20 @@ pub mod bj_duel {
             })?;
         }
         ctx.accounts.game.exit(&crate::ID)?;
+        let mut accounts = vec![ctx.accounts.game.to_account_info()];
+        if ctx.accounts.game.load()?.private_deal == 1 {
+            // the seed goes back to the base layer too, so anyone can audit the deal afterwards
+            let deal = ctx.remaining_accounts.first().ok_or(DuelError::WrongAccount)?;
+            let (expected, _) = Pubkey::find_program_address(&[DEAL_SEED, &ctx.accounts.game.load()?.game_id.to_le_bytes()], &crate::ID);
+            require_keys_eq!(deal.key(), expected, DuelError::WrongAccount);
+            accounts.push(deal.clone());
+        }
         MagicIntentBundleBuilder::new(
             ctx.accounts.signer.to_account_info(),
             ctx.accounts.magic_context.to_account_info(),
             ctx.accounts.magic_program.to_account_info(),
         )
-        .commit_and_undelegate(&[ctx.accounts.game.to_account_info()])
+        .commit_and_undelegate(&accounts)
         .build_and_invoke()?;
         Ok(())
     }
@@ -405,4 +544,83 @@ pub struct EndGame<'info> {
     pub signer: Signer<'info>,
     #[account(mut)]
     pub game: AccountLoader<'info, Game>,
+}
+
+#[account]
+pub struct DealSeed {
+    pub seed: [u8; 32],
+    pub requested: bool,
+    pub ready: bool,
+    pub bump: u8,
+}
+
+#[derive(Accounts)]
+#[instruction(game_id: u64)]
+pub struct InitDeal<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [GAME_SEED, &game_id.to_le_bytes()], bump)]
+    pub game: AccountLoader<'info, Game>,
+    #[account(init, payer = payer, space = 8 + 32 + 3, seeds = [DEAL_SEED, &game_id.to_le_bytes()], bump)]
+    pub deal: Account<'info, DealSeed>,
+    pub system_program: Program<'info, System>,
+}
+
+#[delegate]
+#[derive(Accounts)]
+#[instruction(game_id: u64)]
+pub struct DelegateDeal<'info> {
+    pub payer: Signer<'info>,
+    /// CHECK: the seed PDA being delegated; seeds are enforced by `delegate_pda`.
+    #[account(mut, del)]
+    pub pda: AccountInfo<'info>,
+}
+
+#[derive(Accounts)]
+#[instruction(game_id: u64)]
+pub struct MakePrivate<'info> {
+    #[account(mut, seeds = [DEAL_SEED, &game_id.to_le_bytes()], bump = deal.bump)]
+    pub deal: Account<'info, DealSeed>,
+    /// CHECK: permission PDA, created and checked by the permission program
+    #[account(mut)]
+    pub permission: UncheckedAccount<'info>,
+    /// CHECK: the rollup's rent vault
+    #[account(mut)]
+    pub vault: UncheckedAccount<'info>,
+    /// CHECK: the magic program
+    pub magic_program: UncheckedAccount<'info>,
+    /// CHECK: the permission program
+    pub permission_program: UncheckedAccount<'info>,
+}
+
+#[vrf]
+#[derive(Accounts)]
+#[instruction(game_id: u64)]
+pub struct RequestSeed<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut, seeds = [DEAL_SEED, &game_id.to_le_bytes()], bump = deal.bump)]
+    pub deal: Account<'info, DealSeed>,
+    /// CHECK: the permission account of the seed; checked in the handler
+    pub permission: UncheckedAccount<'info>,
+    /// CHECK: the rollup's default oracle queue
+    #[account(mut, address = DEFAULT_EPHEMERAL_QUEUE)]
+    pub oracle_queue: UncheckedAccount<'info>,
+}
+
+#[vrf_callback]
+#[derive(Accounts)]
+pub struct Callback<'info> {
+    #[account(mut)]
+    pub deal: Account<'info, DealSeed>,
+}
+
+/// `start_round` and `deal_card`: the game and its seed (checked against the game).
+#[derive(Accounts)]
+pub struct Deal<'info> {
+    pub signer: Signer<'info>,
+    #[account(mut)]
+    pub game: AccountLoader<'info, Game>,
+    #[account(seeds = [DEAL_SEED, &game.load()?.game_id.to_le_bytes()], bump = deal.bump)]
+    pub deal: Account<'info, DealSeed>,
 }

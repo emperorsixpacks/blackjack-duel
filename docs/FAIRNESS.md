@@ -76,15 +76,18 @@ Note the lib resolves to anchor-lang 1.2.x while MagicBlock's docs list Anchor C
 
 The deck is still derived as above (VRF + committed server secret). On-chain, `bj-duel` never sees the deck: the dealer publishes a Merkle root of 52 per-card commitments at the start of each round and reveals cards one by one with salt and proof. The salts come from `FairSession.saltFor`, so anyone who gets the final secret can recompute every card, salt and root and check them against the transactions. Same limitation as before: the dealer process knows the deck while it plays, so it could stall or leak, but not change a card or an outcome.
 
-## Hiding the deck from the dealer service (TEE spike)
+## Private deal: the dealer service never sees the deck (TEE)
 
-`chain/programs/tee-spike` + `scripts/spike-tee-vrf.ts` (devnet, MagicBlock TEE validator) show this is feasible:
+On-chain games created with `private_deal` (the Wager tab's default, on MagicBlock's TEE validator) have no dealer commit/reveal at all.
 
-1. A seed account is delegated to the TEE validator and the VRF oracle writes the seed into it inside the rollup.
-2. `make_private` creates an ephemeral permission (`is_private`, no members). A wallet read of the account returns nothing.
-3. A program instruction still reads the private seed and writes a derived public value (`sha256(domain ‖ seed)`).
-4. On undelegation the seed lands on the base layer, and the derived value can be re-checked against it.
+1. `create_game(private_deal)` + `init_deal` create a seed account `["deal", game_id]`. `delegate_deal` hands it to the same TEE validator as the game.
+2. `make_private` gives it a permission that is private with no members: no wallet can read it, including the dealer service and both players.
+3. Only then does `request_seed` ask the VRF oracle for randomness (the program refuses unless the permission exists, so there is no window where the seed is readable). The oracle's callback writes the seed into the private account.
+4. `start_round` and `deal_card` are callable by anyone. The program derives the deck (`private_deck` in `game.rs`: Fisher–Yates driven by SHA-256 over `seed ‖ game_id ‖ round`) and writes only the card the rules call for into the public game account. The hole card is still only dealt when needed (peek, or the players are done).
+5. `end_game` commits and undelegates the game and the seed together. The seed is then public on the base layer, and anyone can recompute every round's deck (`privateDeck` in TS, tested against a Rust vector) and compare it with the cards dealt. The page does this check for the last round; `scripts/e2e-private.ts` does it live.
 
-Not built yet: in-program deck derivation and automatic dealing in `bj-duel`, replacing the dealer commit/reveal.
-Trust moves from the dealer service to the TEE operator and its attestation. Per-key auth tokens are needed on every TEE call
-(`scripts/e2e-tee.ts` shows the existing game already runs there unchanged).
+Live results (devnet, TEE): a full match played with the dealer bot holding no secrets; a read of the seed account by the dealer and by both players returned nothing during play; after the match the revealed seed matched the dealt cards. The Wager tab in a browser played a 5-round match through it and settled.
+
+**What this trusts.** The dealer service is no longer a party that can see the deck. In its place you trust MagicBlock's TEE validator to keep the account private and to run the program honestly. Attestation of the validator (`verifyTeeRpcIntegrity` in the SDK) is not checked by this code yet. The TEE operator could in principle read the seed. The committed-deck mode (dealer commits a Merkle root of salted cards) still exists for non-TEE rollups, where the dealer service does know the deck.
+
+Other limits: the seed is per game, not per round, so it is public only after the last round. A stall in starting a round or dealing a card is still charged to the dealer (the dealer key is expected to push the game along, though anyone can). Auth tokens for the TEE are per key and expire; the service does not refresh them yet.

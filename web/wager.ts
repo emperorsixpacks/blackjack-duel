@@ -2,9 +2,10 @@ import './polyfill.js';
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { commitmentOf } from '../src/fair/derive.js';
 import {
-  actIx, createGameIx, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, gamePda, joinGameIx, placeBetIx, setSessionIx, STAGE, STATUS,
-  type GameState,
+  actIx, createGameIx, decodeDeal, dealPda, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, gamePda, initDealIx, joinGameIx, lastRoundMatchesSeed,
+  placeBetIx, setSessionIx, STAGE, STATUS, type GameState,
 } from '../src/chain/duel.js';
+import { teeConnection, TEE_URL } from '../src/chain/tee.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
 interface Wallet { publicKey: PublicKey; connect(): Promise<unknown>; signTransaction(tx: Transaction): Promise<Transaction>; }
@@ -21,17 +22,27 @@ export function mount(root: HTMLElement): () => void {
   const q = new URLSearchParams(location.search);
   const SERVICE = q.get('service') ?? `http://${location.hostname || 'localhost'}:8787`;
   const BASE = new Connection(q.get('base') ?? 'https://api.devnet.solana.com', 'confirmed');
-  const ER = new Connection('https://devnet.magicblock.app', 'confirmed');
+  const ER_URL = q.get('er') ?? TEE_URL;
+  /** TEE rollup: every call needs a token. The throwaway session key signs for it, so there is no wallet popup. */
+  let erConn: Connection | null = null;
+  const er = async () => {
+    if (erConn) return erConn;
+    const k = sessionKey(gameId!);
+    if (!k) throw new Error('This browser has no session key for this game, so it cannot read the private rollup.');
+    return (erConn = await teeConnection(ER_URL, k));
+  };
   const $ = <T extends HTMLElement>(id: string) => root.querySelector('#' + id) as T;
   const provider = () => (window as unknown as { solana?: Wallet }).solana;
 
   let alive = true;
   let wallet: Wallet | null = null;
   let gameId: bigint | null = null;
+  let last: GameState | null = null;
   let busy = false;
   let dealerLine = '';
-  let fairness: { commitment: string; matchId: string; vrf: { ref: string } | null; reveal: string | null } | null = null;
+  let fairness: ({ commitment: string; matchId: string; vrf: { ref: string } | null; reveal: string | null } | { mode: 'tee' }) | null = null;
   let suggestion: Suggestion | null = null;
+  let seedAudit: 'pending' | 'ok' | 'bad' = 'pending';
 
   root.innerHTML = `
     <div id="err"></div>
@@ -106,8 +117,8 @@ export function mount(root: HTMLElement): () => void {
     const id = BigInt(Date.now());
     await sign(BASE, [createGameIx({
       creator: wallet!.publicKey, gameId: id, dealer: new PublicKey(info.dealer), bankroll: BANKROLL, minBet: 10n, maxBet: 100n, maxRounds: 5,
-      lamportsPerChip: RATE, houseStake: BANKROLL * RATE * 2n,
-    }), setSessionIx(wallet!.publicKey, id, sessionKey(id, true)!.publicKey)]);
+      lamportsPerChip: RATE, houseStake: BANKROLL * RATE * 2n, privateDeal: true,
+    }), initDealIx(wallet!.publicKey, id), setSessionIx(wallet!.publicKey, id, sessionKey(id, true)!.publicKey)]);
     await post('/fund', { gameId: id.toString() });
     enter(id);
   });
@@ -124,7 +135,7 @@ export function mount(root: HTMLElement): () => void {
 
   // ---- play ----
   const playKey = () => sessionKey(gameId!)?.publicKey ?? wallet!.publicKey;
-  const playTx = (ix: TransactionInstruction) => sign(ER, [ix], sessionKey(gameId!));
+  const playTx = async (ix: TransactionInstruction) => sign(await er(), [ix], sessionKey(gameId!));
   const doBet = (amount: number) => guarded(async () => { await playTx(placeBetIx(playKey(), gameId!, BigInt(amount))); });
   const doAct = (action: string) => guarded(async () => { await playTx(actIx(playKey(), gameId!, action as never)); });
 
@@ -155,19 +166,29 @@ export function mount(root: HTMLElement): () => void {
     const b = await BASE.getAccountInfo(id, 'confirmed');
     if (!b) return null;
     if (b.owner.equals(DUEL_PROGRAM_ID)) return { g: decodeGame(b.data), layer: 'base' };
-    const er = await ER.getAccountInfo(id, 'confirmed');
-    return er ? { g: decodeGame(er.data), layer: 'rollup' } : null;
+    const live = await (await er()).getAccountInfo(id, 'confirmed');
+    return live ? { g: decodeGame(live.data), layer: 'rollup' } : null;
   }
   async function readService() {
     try {
       const j = await (await fetch(`${SERVICE}/status/${gameId}`)).json() as { dealerLine?: { text: string }; fairness?: typeof fairness };
       if (j.dealerLine?.text && j.dealerLine.text !== dealerLine) { dealerLine = j.dealerLine.text; $('line').textContent = `“${dealerLine}”`; }
       fairness = j.fairness ?? null;
+      void auditSeed();
     } catch { /* service briefly unreachable */ }
+  }
+  /** After the match the seed account returns to the base layer: check the last round against the deck it derives. */
+  async function auditSeed() {
+    if (seedAudit !== 'pending' || !last || last.status < STATUS.finished) return;
+    const a = await BASE.getAccountInfo(dealPda(gameId!), 'confirmed');
+    const b = await BASE.getAccountInfo(gamePda(gameId!), 'confirmed');
+    if (!a || !b || !a.owner.equals(DUEL_PROGRAM_ID) || !b.owner.equals(DUEL_PROGRAM_ID)) return;
+    const d = decodeDeal(a.data);
+    if (d.ready) seedAudit = lastRoundMatchesSeed(decodeGame(b.data), d.seed) ? 'ok' : 'bad';
   }
   async function loop() {
     while (alive) {
-      try { const r = await readGame(); if (r) render(r.g, r.layer); await readService(); renderFair(); } catch { /* transient RPC error */ }
+      try { const r = await readGame(); if (r) { last = r.g; render(r.g, r.layer); } await readService(); renderFair(); } catch { /* transient RPC error */ }
       await new Promise((r) => setTimeout(r, 1200));
     }
   }
@@ -193,7 +214,7 @@ export function mount(root: HTMLElement): () => void {
     else if (g.status === STATUS.betting && layer === 'base') {
       c.innerHTML = '<p>Both players seated. Hand the game to the rollup (either player can do this):</p><button id="start">Start match</button>';
       $('start').onclick = () => guarded(async () => {
-        const ident = (await (await fetch(ER.rpcEndpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}' })).json() as { result: { identity: string } }).result.identity;
+        const ident = (await (await fetch(ER_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}' })).json() as { result: { identity: string } }).result.identity;
         await sign(BASE, [delegateGameIx(wallet!.publicKey, gameId!, new PublicKey(ident))]);
         await post('/start', { gameId: gameId!.toString() });
       });
@@ -212,6 +233,15 @@ export function mount(root: HTMLElement): () => void {
   function renderFair() {
     const f = fairness;
     if (!f) { $('fair').innerHTML = '<span class="chips">Fairness data appears once the match starts.</span>'; return; }
+    if ('mode' in f) {
+      const verdict = seedAudit === 'ok' ? '<p class="ok">✔ Checked in your browser: the seed revealed after the match derives exactly the cards that were dealt in the last round.</p>'
+        : seedAudit === 'bad' ? '<p class="bad">✘ The revealed seed does NOT derive the cards that were dealt.</p>'
+        : '<p class="chips">The seed is revealed when the match ends; this page then checks the cards against it.</p>';
+      $('fair').innerHTML = `<details ${seedAudit !== 'pending' ? 'open' : ''}><summary>Provably fair deck (private deal)</summary>
+        <p class="chips">The deck comes from a VRF seed that lives in an account no wallet can read, not even the dealer service's. The program itself derives each card from it and writes only the cards the rules ask for, so nobody, including the dealer service, knows what is coming. The seed is published when the match ends.</p>
+        <p class="chips">Trust: this relies on MagicBlock's TEE validator keeping the account private while it runs. It replaces the dealer service as the party that could see the deck.</p>${verdict}</details>`;
+      return;
+    }
     let verdict = '';
     if (f.reveal) {
       const ok = bytesToHex(commitmentOf(hexToBytes(f.reveal), f.matchId)) === f.commitment;

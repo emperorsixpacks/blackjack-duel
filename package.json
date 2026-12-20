@@ -27,6 +27,7 @@
     "@noble/hashes": "^2.5.1",
     "@solana/web3.js": "^1.99.0",
     "buffer": "^6.0.3",
+    "tweetnacl": "^1.0.3",
     "ws": "^8.23.4"
   }
 }
