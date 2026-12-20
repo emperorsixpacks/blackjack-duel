@@ -5,10 +5,10 @@ import {
   actIx, createGameIx, decodeDeal, dealPda, decodeGame, delegateGameIx, DUEL_PROGRAM_ID, gamePda, initDealIx, joinGameIx, lastRoundMatchesSeed,
   placeBetIx, setSessionIx, STAGE, STATUS, type GameState,
 } from '../src/chain/duel.js';
+import { disconnectWallet, openWalletModal, watchWallet, type Wallet } from './wallet.js';
 import { teeConnection, TEE_URL } from '../src/chain/tee.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
-interface Wallet { publicKey: PublicKey; connect(): Promise<unknown>; signTransaction(tx: Transaction): Promise<Transaction>; }
 interface Suggestion { reply: string; intent: { kind: 'action'; action: string } | { kind: 'bet'; amount: number } | null }
 
 const RATE = 1000n; // lamports per chip
@@ -32,7 +32,6 @@ export function mount(root: HTMLElement): () => void {
     return (erConn = await teeConnection(ER_URL, k));
   };
   const $ = <T extends HTMLElement>(id: string) => root.querySelector('#' + id) as T;
-  const provider = () => (window as unknown as { solana?: Wallet }).solana;
 
   let alive = true;
   let wallet: Wallet | null = null;
@@ -101,16 +100,18 @@ export function mount(root: HTMLElement): () => void {
   // ---- wallet + setup ----
   function renderWallet() {
     $('wallet').innerHTML = wallet
-      ? `Wallet <code>${esc(wallet.publicKey.toBase58())}</code>`
-      : `<button id="connect">Connect wallet</button> <span class="chips">${provider() ? '' : 'No Solana wallet found (install Phantom, set it to devnet).'}</span>`;
+      ? `Wallet <code>${esc(wallet.publicKey.toBase58())}</code> <button id="disc" class="ghost">Disconnect</button>`
+      : `<button id="connect">Connect wallet</button> <span class="chips">Phantom, Solflare or any WalletConnect wallet. Set it to devnet.</span>`;
     $('setup').hidden = !wallet || !!gameId;
-    if (!wallet) $('connect').onclick = () => guarded(async () => {
-      const p = provider(); if (!p) throw new Error('No Solana wallet found');
-      await p.connect(); wallet = p; renderWallet();
-      const saved = localStorage.getItem('bjduel/game'); if (saved) enter(BigInt(saved));
-    });
+    if (wallet) $('disc').onclick = () => void disconnectWallet();
+    else $('connect').onclick = () => void openWalletModal();
   }
   renderWallet();
+  const stopWatching = watchWallet((w) => {
+    wallet = w; renderWallet();
+    const saved = localStorage.getItem('bjduel/game');
+    if (w && saved && !gameId) enter(BigInt(saved));
+  });
 
   $('create').onclick = () => guarded(async () => {
     const info = await (await fetch(SERVICE + '/info')).json() as { dealer: string };
@@ -257,5 +258,5 @@ export function mount(root: HTMLElement): () => void {
   }
 
   function cleanup() { /* the poll loop stops on alive=false */ }
-  return () => { alive = false; cleanup(); };
+  return () => { alive = false; stopWatching(); cleanup(); };
 }
