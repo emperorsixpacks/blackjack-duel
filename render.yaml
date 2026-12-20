@@ -6,7 +6,7 @@ services:
     name: blackjack-duel-server
     runtime: node
     plan: starter
-    buildCommand: npm ci
+    buildCommand: npm install
     startCommand: npm run serve
     healthCheckPath: /healthz
     envVars:
