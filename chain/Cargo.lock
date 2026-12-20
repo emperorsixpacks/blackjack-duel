@@ -870,12 +870,15 @@ dependencies = [
  "getrandom 0.2.17",
  "magicblock-delegation-program-api",
  "magicblock-magic-program-api",
+ "num-derive",
+ "num-traits",
  "solana-account-info 2.3.0",
  "solana-address 2.10.0",
  "solana-program 2.3.0",
  "solana-program 3.0.0",
  "solana-program-error 2.2.2",
  "solana-system-interface 2.0.0",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -3746,6 +3749,15 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "tee-spike"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "ephemeral-rollups-sdk",
+ "solana-sha256-hasher 3.1.0",
+]
 
 [[package]]
 name = "thiserror"

@@ -75,3 +75,16 @@ Note the lib resolves to anchor-lang 1.2.x while MagicBlock's docs list Anchor C
 ## On-chain play (Project 5)
 
 The deck is still derived as above (VRF + committed server secret). On-chain, `bj-duel` never sees the deck: the dealer publishes a Merkle root of 52 per-card commitments at the start of each round and reveals cards one by one with salt and proof. The salts come from `FairSession.saltFor`, so anyone who gets the final secret can recompute every card, salt and root and check them against the transactions. Same limitation as before: the dealer process knows the deck while it plays, so it could stall or leak, but not change a card or an outcome.
+
+## Hiding the deck from the dealer service (TEE spike)
+
+`chain/programs/tee-spike` + `scripts/spike-tee-vrf.ts` (devnet, MagicBlock TEE validator) show this is feasible:
+
+1. A seed account is delegated to the TEE validator and the VRF oracle writes the seed into it inside the rollup.
+2. `make_private` creates an ephemeral permission (`is_private`, no members). A wallet read of the account returns nothing.
+3. A program instruction still reads the private seed and writes a derived public value (`sha256(domain ‖ seed)`).
+4. On undelegation the seed lands on the base layer, and the derived value can be re-checked against it.
+
+Not built yet: in-program deck derivation and automatic dealing in `bj-duel`, replacing the dealer commit/reveal.
+Trust moves from the dealer service to the TEE operator and its attestation. Per-key auth tokens are needed on every TEE call
+(`scripts/e2e-tee.ts` shows the existing game already runs there unchanged).
