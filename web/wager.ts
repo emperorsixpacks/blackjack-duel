@@ -1,3 +1,4 @@
+import { ensureUp } from './server.js';
 import { tracker } from './sound.js';
 import './polyfill.js';
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
@@ -96,7 +97,7 @@ export function mount(root: HTMLElement): () => void {
     if (!r.ok) throw new Error((j as { error?: string }).error ?? `${path} failed`);
     return j;
   };
-  async function guarded(fn: () => Promise<void>) { if (busy) return; busy = true; try { await fn(); } catch (e) { showErr((e as Error).message); } finally { busy = false; } }
+  async function guarded(fn: () => Promise<void>) { if (busy) return; busy = true; try { if (!(await ensureUp((s) => showErr(`Waking the game server… ${s}s`)))) throw new Error('Game server is not responding yet. Try again in a moment.'); await fn(); } catch (e) { showErr((e as Error).message); } finally { busy = false; } }
 
   // ---- wallet + setup ----
   function renderWallet() {

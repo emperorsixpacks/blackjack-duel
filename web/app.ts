@@ -1,3 +1,4 @@
+import { wakeServer } from './server.js';
 import { mountSoundUi } from './sound.js';
 import { mount as mountPractice } from './practice.js';
 import { mount as mountWager } from './wager.js';
@@ -30,9 +31,15 @@ function show(mode: Mode) {
 }
 show((location.hash.slice(1) as Mode) in modes ? (location.hash.slice(1) as Mode) : 'practice');
 
-// Hide the preloader (inline in index.html) once the app has mounted. Keep it up briefly so it never just flashes.
+// Keep the preloader up until the game server answers (it may be waking up), then fade it out.
 const pre = document.getElementById('preloader');
+const msg = document.getElementById('pl-msg');
+const dismiss = () => { pre?.classList.add('done'); setTimeout(() => pre?.remove(), 600); };
 if (pre) {
-  const shownFor = performance.now();
-  setTimeout(() => { pre.classList.add('done'); setTimeout(() => pre.remove(), 600); }, Math.max(0, 500 - shownFor));
+  const t0 = performance.now();
+  if (msg) msg.textContent = 'Waking the game server…';
+  void wakeServer((s) => { if (msg && s >= 3) msg.textContent = `Waking the game server… ${s}s (first visit can take a minute)`; }).then((up) => {
+    if (!up && msg) msg.textContent = 'Server is slow to respond. Opening anyway…';
+    setTimeout(dismiss, Math.max(up ? 0 : 1200, 600 - (performance.now() - t0)));
+  });
 }

@@ -1,3 +1,4 @@
+import { ensureUp } from './server.js';
 import { tracker } from './sound.js';
 import type { Card } from '../src/cards.js';
 import { rankValue } from '../src/cards.js';
@@ -43,7 +44,10 @@ export function mount(root: HTMLElement): () => void {
   const send = (m: ClientMessage) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
   const showErr = (m: string) => { $('err').innerHTML = m ? `<div class="err">${esc(m)}</div>` : ''; if (m) setTimeout(() => ($('err').innerHTML = ''), 4000); };
 
-  function connect(first: ClientMessage) {
+  async function connect(first: ClientMessage) {
+    showErr('');
+    if (!(await ensureUp((s) => showErr(`Waking the game server… ${s}s`)))) return showErr(`Can't reach the game server at ${WS_URL}`);
+    showErr('');
     ws?.close();
     ws = new WebSocket(WS_URL);
     ws.onopen = () => send(first);
