@@ -118,7 +118,15 @@ export async function startServer(opts: ServerOptions = {}) {
       }
     });
 
-    ws.on('close', () => bound?.table.detach(bound.playerId, send));
+    // Keep proxies (Render closes idle connections) from dropping quiet sockets, and drop dead ones.
+    let alive = true;
+    ws.on('pong', () => { alive = true; });
+    const ping = setInterval(() => {
+      if (!alive) return ws.terminate();
+      alive = false;
+      ws.ping();
+    }, 25_000);
+    ws.on('close', () => { clearInterval(ping); bound?.table.detach(bound.playerId, send); });
   });
 
   const port = opts.server ? 0 : (wss.address() as { port: number }).port;
