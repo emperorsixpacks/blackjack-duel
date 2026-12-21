@@ -3,3 +3,4 @@ dist
 chain/target
 dist-web
 .vercel
+.env*

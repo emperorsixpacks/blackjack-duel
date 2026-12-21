@@ -337,7 +337,13 @@ export class Table {
 
   private forfeit(loserId: string): void {
     if (this.phase === 'finished') return;
-    this.forfeitWinner = this.seats.find((s) => s.id !== loserId)!.id;
+    const other = this.seats.find((s) => s.id !== loserId);
+    if (!other) { // nobody ever joined and the creator left: just close the table
+      this.phase = 'finished';
+      this.setTimer(null);
+      return;
+    }
+    this.forfeitWinner = other.id;
     this.phase = 'finished';
     this.finishFair();
     this.setTimer(null);

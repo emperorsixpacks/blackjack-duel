@@ -174,3 +174,13 @@ describe('random decks', () => {
     expect(t.view('p1').roundsPlayed).toBe(5);
   });
 });
+
+describe('abandoned lobby', () => {
+  it('a creator who leaves an empty table does not crash the server when the abandon timer fires', () => {
+    const t = new Table({ code: 'L', newDeck: () => stack(DECK), abandonMs: 5000 });
+    const send = () => {};
+    const a = t.join('Ann', send);
+    t.detach(a.playerId, send);
+    expect(() => vi.advanceTimersByTime(6000)).not.toThrow();
+  });
+});
