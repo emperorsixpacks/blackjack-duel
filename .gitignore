@@ -4,3 +4,6 @@ chain/target
 dist-web
 .vercel
 .env*
+demo-video/keys/
+demo-video/out/
+__pycache__/
