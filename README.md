@@ -15,6 +15,15 @@ Provably fair two-player blackjack on Solana. Buy-ins are escrowed in an on-chai
 
 The hosted dealer wallet is `DaG9Get5GuUcaY7kFPS84EwfvB8ycsrstVVTXuGN67E3` (devnet only). The rollup endpoint is `devnet.magicblock.app`.
 
+## Verify on-chain (devnet)
+
+Real transactions from a recorded two-player match (Alice `6YtrqTb7VRJSy8rSQGaVXX2QWQLrN1ZNDFHSsu7xTXeQ`, Bob `HV5ophn55rTrxyu3EQ4G2adeBCT7puGcGUyNjXL9FUKa`):
+
+- [Match moved to the rollup (`DelegateDeal`)](https://explorer.solana.com/tx/2tuMWvzYuFKNUEroSkEDBKmBYVvkaYET4DYSDzXLStWFjkCPRvjKhN2sWj2HCsLFKUGG5sFFx61zSr2VPd4bnVgs?cluster=devnet)
+- [Payout from the escrow vault (`Settle`)](https://explorer.solana.com/tx/4wPBuM6MXAKkGEfL8eJEwbkmnmssfcXcHnL4i8fufvoaWCk4ewa5taWtEdzaNEYC9t8dm2UoDaRnUXoMKPfUfQXZ?cluster=devnet)
+
+All activity of the program: [`bj-duel` transactions](https://explorer.solana.com/address/5Q8gcqDsMrWMmS3KqBpL4nu7Fi8EcwFakknhneEkSh8Z?cluster=devnet). In-rollup moves (bets, hits, stands) run on the MagicBlock validator, so they show on its endpoint, not on devnet.
+
 ## How it fits together
 
 ```
