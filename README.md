@@ -130,4 +130,4 @@ Server on Render (`render.yaml`), web on Vercel (`vercel.json`). See `.env.examp
 3. On Vercel set `VITE_WS_URL=wss://<render-host>`, `VITE_SERVICE_URL=https://<render-host>`, and `VITE_WC_PROJECT_ID` (create a project at dashboard.reown.com and add the Vercel domain to its allowed list).
 4. Open the site, connect a devnet wallet, create a game.
 
-Limits to know: devnet only, unaudited; the service funds the house stake from the dealer wallet (capped per game, 6 funded games per IP per hour, 10 concurrent); a restart mid-game stalls it and slashes the dealer's stake; TEE attestation is not verified yet.
+Limits to know: devnet only, unaudited; the service funds the house stake from the dealer wallet (capped per game, 6 funded games per IP per hour, 10 concurrent); with `DATABASE_URL` set (Postgres) a restart resumes running on-chain games (tested live); without it a restart mid-game stalls it and slashes the dealer's stake. Practice tables are in memory and are lost on restart; TEE attestation is not verified yet.
