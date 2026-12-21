@@ -1,3 +1,44 @@
+# Blackjack Duel
+
+Provably fair two-player blackjack on Solana. Buy-ins are escrowed in an on-chain vault, the deck is dealt privately by a program from a VRF seed on a MagicBlock rollup, and an AI dealer (Groq) can comment and suggest but never act. After the match the seed is published and your browser re-derives every card.
+
+- **Play it:** https://blackjackduel.vercel.app (Practice needs no wallet; Wager needs a Solana **devnet** wallet with a little devnet SOL)
+- **Dealer service:** https://blackjack-duel-server.onrender.com (`/healthz`, `/info`). The free tier sleeps, so the first load can take about a minute.
+- **Network:** Solana devnet only. Unaudited. Not for real money.
+
+## Deployed programs (Solana devnet)
+
+| Program | Address | Role |
+| --- | --- | --- |
+| `bj-duel` | [`5Q8gcqDsMrWMmS3KqBpL4nu7Fi8EcwFakknhneEkSh8Z`](https://explorer.solana.com/address/5Q8gcqDsMrWMmS3KqBpL4nu7Fi8EcwFakknhneEkSh8Z?cluster=devnet) | Game state, escrow vault PDA, session keys, settlement, dealer bond slashing |
+| `bj-vrf` | [`HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3`](https://explorer.solana.com/address/HyqAohhUJbGgCmSzzsxX1HPgipyoqQfjnERyBb5Mhpr3?cluster=devnet) | VRF seed request and callback |
+
+The hosted dealer wallet is `DaG9Get5GuUcaY7kFPS84EwfvB8ycsrstVVTXuGN67E3` (devnet only). The rollup endpoint is `devnet.magicblock.app`.
+
+## How it fits together
+
+```
+wallet (Reown AppKit) -> bj-duel on Solana (escrow, create/join)
+                      -> MagicBlock rollup / TEE (private deal, gasless play via session key)
+                      -> settle on Solana (vault pays the final chip counts)
+dealer service (Node) -> runs the deal and settle; Groq AI dealer is read-only
+```
+
+Fairness details are in [docs/FAIRNESS.md](docs/FAIRNESS.md) and the escrow flow in [docs/ESCROW.md](docs/ESCROW.md).
+
+## Quick start
+
+```
+npm install
+npm test            # 104 tests
+npm run serve       # server (see "One app, two modes" below for env vars)
+npm run web         # http://localhost:5173
+```
+
+The sections below are the per-project notes, in build order.
+
+---
+
 # Blackjack Engine (Project 1)
 
 Framework-independent, deterministic blackjack in TypeScript. No I/O, no clock, no `Math.random`.
