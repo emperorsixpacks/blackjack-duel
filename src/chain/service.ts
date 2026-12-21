@@ -73,8 +73,14 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
     if (b.owner.equals(DUEL_PROGRAM_ID)) return decodeGame(b.data);
     return load(await er(), id);
   };
+  /** ALLOWED_ORIGIN may list several origins, comma separated; echo the caller's if it is one of them. */
+  const allowOrigin = (origin?: string) => {
+    const list = (process.env.ALLOWED_ORIGIN ?? '*').split(',').map((x) => x.trim()).filter(Boolean);
+    if (list.includes('*')) return '*';
+    return origin && list.includes(origin) ? origin : list[0]!;
+  };
   const json = (res: ServerResponse, code: number, body: unknown) => {
-    res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': process.env.ALLOWED_ORIGIN ?? '*', 'access-control-allow-headers': 'content-type' });
+    res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': allowOrigin(res.req.headers.origin), 'access-control-allow-headers': 'content-type', vary: 'origin' });
     res.end(JSON.stringify(body, (_, v) => (typeof v === 'bigint' ? v.toString() : v)));
   };
   const body = (req: IncomingMessage) => new Promise<any>((ok) => { let s = ''; req.on('data', (c) => (s += c)); req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok({}); } }); });

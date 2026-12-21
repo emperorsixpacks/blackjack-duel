@@ -15,7 +15,7 @@ import { startServer } from '../src/server/index.js';
 //   SOLANA_RPC                    base-layer RPC (default devnet)
 //   GROQ_API_KEY                  optional, enables the AI dealer
 //   DATABASE_URL                  optional Postgres: remembers running on-chain games so a restart resumes their dealer bots
-//   ALLOWED_ORIGIN                optional, restrict browser access (default *)
+//   ALLOWED_ORIGIN                optional, restrict browser access, comma-separated list (default *)
 function loadKey(): Keypair | null {
   const raw = process.env.SOLANA_KEYPAIR_JSON ?? (process.env.SOLANA_KEYPAIR && readFileSync(process.env.SOLANA_KEYPAIR.replace(/^~/, process.env.HOME ?? ''), 'utf8'));
   return raw ? Keypair.fromSecretKey(Uint8Array.from(JSON.parse(raw))) : null;
