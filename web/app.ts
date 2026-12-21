@@ -1,3 +1,4 @@
+import { mountSoundUi } from './sound.js';
 import { mount as mountPractice } from './practice.js';
 import { mount as mountWager } from './wager.js';
 
@@ -13,6 +14,7 @@ app.innerHTML = `
   <nav class="row" id="tabs"></nav>
   <p class="chips" id="note"></p>
   <div id="mode"></div>`;
+mountSoundUi();
 let unmount: (() => void) | null = null;
 
 function show(mode: Mode) {
@@ -27,3 +29,10 @@ function show(mode: Mode) {
   unmount = modes[mode].mount(root);
 }
 show((location.hash.slice(1) as Mode) in modes ? (location.hash.slice(1) as Mode) : 'practice');
+
+// Hide the preloader (inline in index.html) once the app has mounted. Keep it up briefly so it never just flashes.
+const pre = document.getElementById('preloader');
+if (pre) {
+  const shownFor = performance.now();
+  setTimeout(() => { pre.classList.add('done'); setTimeout(() => pre.remove(), 600); }, Math.max(0, 500 - shownFor));
+}

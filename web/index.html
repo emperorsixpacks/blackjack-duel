@@ -7,7 +7,34 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <!-- Preloader: inline so it paints before the (large) JS bundle arrives; app.ts removes it once mounted. -->
+  <div id="preloader" role="status" aria-live="polite">
+    <style>
+      #preloader { position:fixed; inset:0; z-index:9999; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px;
+        background:radial-gradient(ellipse at top,#0e5a3b,#0a3f2a); color:#f4efe2; transition:opacity .45s ease, visibility .45s; }
+      #preloader.done { opacity:0; visibility:hidden; }
+      #preloader h1 { font:700 28px Georgia,serif; letter-spacing:.06em; margin:0; color:#e6b84a; }
+      #preloader p { margin:0; color:#9fc4b2; font:14px system-ui,sans-serif; min-height:1.4em; }
+      .pl-cards { position:relative; width:120px; height:92px; perspective:600px; }
+      .pl-card { position:absolute; left:50%; top:0; width:56px; height:80px; margin-left:-28px; border-radius:8px; background:#fbf8f0; color:#222;
+        display:flex; align-items:center; justify-content:center; font:700 26px Georgia,serif; box-shadow:0 6px 16px rgba(0,0,0,.35);
+        transform-origin:50% 90%; animation:pl-fan 1.6s ease-in-out infinite; }
+      .pl-card.b { animation-delay:.2s; color:#d6453d; }
+      .pl-card.c { animation-delay:.4s; }
+      @keyframes pl-fan { 0%,100% { transform:translateX(0) rotate(0); } 50% { transform:translateX(var(--x)) rotate(var(--r)); } }
+      .pl-card.a { --x:-34px; --r:-16deg; } .pl-card.b { --x:0px; --r:0deg; } .pl-card.c { --x:34px; --r:16deg; }
+      .pl-bar { width:160px; height:3px; border-radius:3px; background:rgba(255,255,255,.12); overflow:hidden; }
+      .pl-bar::after { content:''; display:block; width:40%; height:100%; background:#e6b84a; border-radius:3px; animation:pl-slide 1.3s ease-in-out infinite; }
+      @keyframes pl-slide { 0% { transform:translateX(-100%); } 100% { transform:translateX(260%); } }
+      @media (prefers-reduced-motion:reduce) { .pl-card, .pl-bar::after { animation:none; } .pl-card.a { transform:translateX(-34px) rotate(-16deg); } .pl-card.c { transform:translateX(34px) rotate(16deg); } }
+    </style>
+    <div class="pl-cards" aria-hidden="true"><div class="pl-card a">A♠</div><div class="pl-card b">K♥</div><div class="pl-card c">10♣</div></div>
+    <h1>♠ Blackjack Duel</h1>
+    <div class="pl-bar" aria-hidden="true"></div>
+    <p id="pl-msg">Shuffling the deck…</p>
+  </div>
   <main id="app"></main>
+  <script>setTimeout(function(){var p=document.getElementById('preloader'),m=document.getElementById('pl-msg');if(p&&!p.classList.contains('done')&&m)m.textContent='Still loading… check your connection and reload.';},15000);</script>
   <script type="module" src="./app.ts"></script>
 </body>
 </html>

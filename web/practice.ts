@@ -1,3 +1,4 @@
+import { tracker } from './sound.js';
 import type { Card } from '../src/cards.js';
 import { rankValue } from '../src/cards.js';
 import { verifyTranscript, type Transcript } from '../src/fair/verify.js';
@@ -81,8 +82,19 @@ export function mount(root: HTMLElement): () => void {
     return `${soft && t < 21 ? 'soft ' : ''}${t}`;
   }
 
+  const snd = tracker();
   function render() {
     const v = view!;
+    {
+      const mineRes = v.round?.result?.players.find((x) => x.id === v.you);
+      const youBust = v.round?.players.find((x) => x.id === v.you)?.hands.some((h) => h.status === 'bust');
+      snd.update({
+        cards: (v.round?.dealer.length ?? 0) + (v.round?.players.reduce((n, pl) => n + pl.hands.reduce((m, h) => m + h.cards.length, 0), 0) ?? 0),
+        hands: mineRes?.hands.map((h) => h.outcome),
+        bust: youBust,
+        match: v.outcome ? (v.outcome.winners.length === 1 ? (v.outcome.winners[0] === v.you ? 'win' : 'lose') : 'draw') : null,
+      });
+    }
     $('lobby').hidden = true; $('game').hidden = false;
     $('tcode').textContent = v.code;
     $('status').textContent = ({ waiting: 'Waiting for opponent', preparing: 'Shuffling (VRF)…', betting: 'Place your bets', playing: 'Playing', finished: 'Match over' })[v.phase] + ` · round ${Math.min(v.roundsPlayed + (v.phase === 'finished' ? 0 : 1), v.maxRounds)}/${v.maxRounds}`;

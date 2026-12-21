@@ -1,3 +1,4 @@
+import { tracker } from './sound.js';
 import './polyfill.js';
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { commitmentOf } from '../src/fair/derive.js';
@@ -195,8 +196,19 @@ export function mount(root: HTMLElement): () => void {
   }
 
   const mine = (g: GameState) => g.players.findIndex((p) => p.equals(wallet!.publicKey));
+  const snd = tracker();
   function render(g: GameState, layer: string) {
     const me = mine(g);
+    {
+      const settledRound = g.round.stage === STAGE.settled;
+      const mineHands = me >= 0 ? g.round.players[me]?.hands : undefined;
+      snd.update({
+        cards: g.round.dealerCards.length + g.round.players.reduce((n, pl) => n + pl.hands.reduce((m, h) => m + h.cards.length, 0), 0),
+        hands: settledRound && mineHands ? mineHands.map((h) => String(h.outcome ?? '')) : undefined,
+        match: g.status === STATUS.settled && me >= 0
+          ? (g.bankrolls[me]! > g.bankrolls[1 - me]! ? 'win' : g.bankrolls[me]! < g.bankrolls[1 - me]! ? 'lose' : 'draw') : null,
+      });
+    }
     const label = ['Waiting for opponent', 'Betting', 'Dealer is shuffling…', 'Playing', 'Match over: settling', 'Settled'][g.status] ?? '';
     $('status').textContent = `${label} · round ${Math.min(g.roundsPlayed + 1, g.maxRounds)}/${g.maxRounds} · ${layer}`;
     let html = `<div class="seat"><h3>Dealer</h3><div class="hand">${g.round.dealerCards.map(card).join('')}${g.status === STATUS.inRound && g.round.dealerCards.length < 2 ? '<div class="playing-card down">?</div>' : ''}</div></div>`;
