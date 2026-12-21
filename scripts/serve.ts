@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { OnChainVrf, web3Client } from '../src/chain/index.js';
 import { startChainService } from '../src/chain/service.js';
+import { PgStore } from '../src/chain/store.js';
 import { groqFromEnv } from '../src/dealer/groq.js';
 import { startServer } from '../src/server/index.js';
 
@@ -13,6 +14,7 @@ import { startServer } from '../src/server/index.js';
 //   BJ_VRF_PROGRAM_ID             deployed VRF binding program (without it: DEV-ONLY mock randomness, Wager tab off)
 //   SOLANA_RPC                    base-layer RPC (default devnet)
 //   GROQ_API_KEY                  optional, enables the AI dealer
+//   DATABASE_URL                  optional Postgres: remembers running on-chain games so a restart resumes their dealer bots
 //   ALLOWED_ORIGIN                optional, restrict browser access (default *)
 function loadKey(): Keypair | null {
   const raw = process.env.SOLANA_KEYPAIR_JSON ?? (process.env.SOLANA_KEYPAIR && readFileSync(process.env.SOLANA_KEYPAIR.replace(/^~/, process.env.HOME ?? ''), 'utf8'));
@@ -34,7 +36,8 @@ const port = Number(process.env.PORT ?? 8080);
 const http = createServer();
 await startServer({ server: http, randomness });
 if (programId && dealer) {
-  await startChainService({ dealer, vrfProgram: new PublicKey(programId), chat: groqFromEnv(), server: http });
+  await startChainService({ dealer, vrfProgram: new PublicKey(programId), chat: groqFromEnv(), server: http, store: process.env.DATABASE_URL ? new PgStore(process.env.DATABASE_URL) : undefined });
+  console.log(process.env.DATABASE_URL ? 'Run state: Postgres (games resume after a restart)' : 'Run state: in memory (a restart drops running games)');
   console.log(`On-chain dealer service for ${dealer.publicKey.toBase58()}`);
 } else {
   console.warn('On-chain play is off (set BJ_VRF_PROGRAM_ID and the dealer key to enable the Wager tab).');

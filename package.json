@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
@@ -29,6 +30,7 @@
     "@reown/appkit-adapter-solana": "^2.0.0",
     "@solana/web3.js": "^1.99.0",
     "buffer": "^6.0.3",
+    "pg": "^8.23.1",
     "tweetnacl": "^1.0.3",
     "ws": "^8.23.4"
   },

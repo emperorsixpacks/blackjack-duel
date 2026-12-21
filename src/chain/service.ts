@@ -4,8 +4,9 @@ import type { ChatFn } from '../dealer/groq.js';
 import { FairSession } from '../fair/session.js';
 import { runDealerBot, sendTx } from './dealer-bot.js';
 import { startPrivateDeal } from './private-deal.js';
+import { MemoryStore, type RunStore } from './store.js';
 import { teeConnection, TEE_URL } from './tee.js';
-import { decodeGame, DUEL_PROGRAM_ID, fundHouseIx, gamePda, STATUS, type GameState } from './duel.js';
+import { decodeGame, DUEL_PROGRAM_ID, fundHouseIx, gamePda, settleIx, STATUS, type GameState } from './duel.js';
 import { OnChainVrf, web3Client } from './onchain-vrf.js';
 import { GameWatcher } from './watcher.js';
 
@@ -22,6 +23,8 @@ export interface ChainServiceOptions {
   maxGames?: number;
   /** Attach to an existing HTTP server (shared port) instead of listening on `port`. */
   server?: Server;
+  /** Remembers running games so a restart resumes their dealer bots. Default: in memory (lost on restart). */
+  store?: RunStore;
   /** Requests per hour one client IP may make to /fund and /start. Default 6. */
   perIpPerHour?: number;
 }
@@ -76,6 +79,59 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
   };
   const body = (req: IncomingMessage) => new Promise<any>((ok) => { let s = ''; req.on('data', (c) => (s += c)); req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok({}); } }); });
 
+  const store = o.store ?? new MemoryStore();
+  const save = (id: bigint, run: Run, setupDone: boolean) =>
+    store.put({ gameId: String(id), status: run.status, setupDone, message: run.message ?? null }).catch((e) => console.error('store:', e));
+
+  /** Start (or, after a restart, resume) the dealer bot for one delegated game. */
+  async function beginRun(id: bigint, g: GameState, resume: boolean, setupDone = false) {
+    const ER = await er();
+    const fair = g.privateDeal ? null : new FairSession(`chain-${id}`, new OnChainVrf({ client: web3Client(BASE, o.dealer), programId: o.vrfProgram, payer: o.dealer.publicKey, timeoutMs: 60_000 }));
+    const watcher = new GameWatcher(o.chat, () => live(id));
+    const run: Run = { status: 'running', fair, watcher };
+    runs.set(String(id), run);
+    await save(id, run, setupDone);
+    const timer = setInterval(() => { watcher.tick().catch(() => {}); }, 1500);
+    const setup = fair ? fair.whenReady() : (async () => {
+      if (resume && setupDone) return; // the seed account is already private and requested
+      // private deal: seed account delegated, made private, then the VRF seed requested. The service never sees the seed.
+      const ident = (await (await fetch(erUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}' })).json() as { result: { identity: string } }).result.identity;
+      await startPrivateDeal({ base: BASE, er: ER, payer: o.dealer, gameId: id, validator: new PublicKey(ident) });
+      await save(id, run, true);
+    })();
+    void setup
+      .then(async () => {
+        // A run that was already past the rollup (committed, awaiting payout) only needs settling.
+        const b = await BASE.getAccountInfo(gamePda(id), 'confirmed');
+        if (b?.owner.equals(DUEL_PROGRAM_ID)) {
+          const bg = decodeGame(b.data);
+          if (bg.status === STATUS.finished) await sendTx(BASE, [settleIx(o.dealer.publicKey, id, bg)], o.dealer);
+          return;
+        }
+        await runDealerBot({ base: BASE, er: ER, dealer: o.dealer, gameId: id, fair: fair ?? undefined, onEvent: (e) => console.log(id, e) });
+      })
+      .then(() => { run.status = 'done'; fair?.finish(); return watcher.tick(); })
+      .catch((e) => { run.status = 'error'; run.message = String(e.message ?? e); console.error(id, e); })
+      .finally(() => { clearInterval(timer); void save(id, run, true); });
+  }
+
+  /** After a restart: pick up every game that was still running. Games with a committed-deck secret (non-private) are lost with the process. */
+  async function resumeAll() {
+    for (const r of await store.running()) {
+      const id = BigInt(r.gameId);
+      try {
+        const base = await load(BASE, id);
+        const ERc = await er();
+        const g = base && base.status >= STATUS.finished ? base : await load(ERc, id);
+        if (!g) { await store.put({ ...r, status: 'error', message: 'game account not found' }); continue; }
+        if (!g.privateDeal) { await store.put({ ...r, status: 'error', message: 'cannot resume a committed-deck game after a restart' }); continue; }
+        if (g.status === STATUS.settled) { await store.put({ ...r, status: 'done' }); continue; }
+        console.log('resuming game', r.gameId);
+        await beginRun(id, g, true, r.setupDone);
+      } catch (e) { console.error('resume failed for', r.gameId, e); }
+    }
+  }
+
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       if (req.method === 'OPTIONS') return json(res, 204, {});
@@ -109,21 +165,7 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
         const g = await load(ER, id);
         if (!g || !g.dealer.equals(o.dealer.publicKey)) return json(res, 409, { error: 'game is not delegated to the rollup yet' });
         if (runs.size >= maxGames) return json(res, 429, { error: 'too many games' });
-        const fair = g.privateDeal ? null : new FairSession(`chain-${id}`, new OnChainVrf({ client: web3Client(BASE, o.dealer), programId: o.vrfProgram, payer: o.dealer.publicKey, timeoutMs: 60_000 }));
-        const watcher = new GameWatcher(o.chat, () => live(id));
-        const run: Run = { status: 'running', fair, watcher };
-        runs.set(String(id), run);
-        const timer = setInterval(() => { watcher.tick().catch(() => {}); }, 1500);
-        const setup = fair ? fair.whenReady() : (async () => {
-          // private deal: seed account delegated, made private, then the VRF seed requested. The service never sees the seed.
-          const ident = (await (await fetch(erUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}' })).json() as { result: { identity: string } }).result.identity;
-          await startPrivateDeal({ base: BASE, er: ER, payer: o.dealer, gameId: id, validator: new PublicKey(ident) });
-        })();
-        void setup
-          .then(() => runDealerBot({ base: BASE, er: ER, dealer: o.dealer, gameId: id, fair: fair ?? undefined, onEvent: (e) => console.log(id, e) }))
-          .then(() => { run.status = 'done'; fair?.finish(); return watcher.tick(); })
-          .catch((e) => { run.status = 'error'; run.message = String(e.message ?? e); console.error(id, e); })
-          .finally(() => clearInterval(timer));
+        await beginRun(id, g, false);
         return json(res, 200, { ok: true });
       }
       if (req.method === 'POST' && url.pathname === '/say') {
@@ -138,6 +180,7 @@ export function startChainService(o: ChainServiceOptions): Promise<{ port: numbe
       json(res, 404, { error: 'not found' });
     } catch (e) { json(res, 500, { error: String((e as Error).message) }); }
   };
+  void resumeAll();
   if (o.server) {
     o.server.on('request', handler);
     return Promise.resolve({ port: (o.server.address() as { port: number } | null)?.port ?? 0, server: o.server, close: () => o.server!.off('request', handler) });
